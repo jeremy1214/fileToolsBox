@@ -23,7 +23,7 @@ class TestFileeService(unittest.TestCase):
                 status = svc.get_status()
             self.assertTrue(status.installed)
             self.assertEqual(status.source, "portable")
-            self.assertEqual(Path(status.executable), cli_exe)
+            self.assertEqual(Path(status.executable).resolve(), cli_exe.resolve())
 
     def test_discovery_ignores_gui_only_filee_exe(self):
         with tempfile.TemporaryDirectory() as td:
