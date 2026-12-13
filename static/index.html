@@ -1,0 +1,475 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>檔案職人工具箱 — 本機離線處理</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Sidebar / Topbar -->
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+            <polyline points="14 2 14 8 20 8"/>
+            <path d="M9 15h6"/>
+            <path d="M9 11h6"/>
+          </svg>
+        </div>
+        <div>
+          <h1 class="brand-title">檔案職人工具箱</h1>
+          <span class="brand-badge">🔒 本機離線處理</span>
+        </div>
+      </div>
+
+      <nav class="nav-list" role="tablist" aria-label="檔案處理工具列表">
+        <div class="nav-group-label">通用工具</div>
+        <button class="nav-item active" data-tab="convert" role="tab" aria-selected="true">
+          <span class="nav-emoji">🔄</span>
+          <span class="nav-text">
+            <strong>萬用檔案轉檔</strong>
+            <small>250+ 格式・影音／圖片／文件</small>
+          </span>
+        </button>
+
+        <div class="nav-group-label">PDF 工具</div>
+        <button class="nav-item" data-tab="merge" role="tab" aria-selected="false">
+          <span class="nav-emoji">📑</span>
+          <span class="nav-text">
+            <strong>合併 PDF</strong>
+            <small>拖曳排序・多檔合一</small>
+          </span>
+        </button>
+        <button class="nav-item" data-tab="split" role="tab" aria-selected="false">
+          <span class="nav-emoji">✂️</span>
+          <span class="nav-text">
+            <strong>拆分 / 擷取頁面</strong>
+            <small>縮圖點選・自訂頁碼</small>
+          </span>
+        </button>
+        <button class="nav-item" data-tab="unlock" role="tab" aria-selected="false">
+          <span class="nav-emoji">🔓</span>
+          <span class="nav-text">
+            <strong>解除密碼</strong>
+            <small>自動偵測・移除保護</small>
+          </span>
+        </button>
+        <button class="nav-item" data-tab="compress" role="tab" aria-selected="false">
+          <span class="nav-emoji">🗜️</span>
+          <span class="nav-text">
+            <strong>壓縮 PDF</strong>
+            <small>三檔瘦身・大小對比</small>
+          </span>
+        </button>
+        <button class="nav-item" data-tab="images" role="tab" aria-selected="false">
+          <span class="nav-emoji">🖼️</span>
+          <span class="nav-text">
+            <strong>照片轉 PDF</strong>
+            <small>拖曳排序・旋轉排版</small>
+          </span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <button id="themeToggle" class="btn-ghost" title="切換深色／淺色模式">
+          <span id="themeIcon">🌙</span>
+          <span id="themeLabel">深色模式</span>
+        </button>
+        <p class="privacy-note">所有檔案皆在本機記憶體處理，絕不經由網路上傳。</p>
+      </div>
+    </aside>
+
+    <!-- Main Workspace -->
+    <main class="workspace">
+      <!-- ==================== 0. UNIVERSAL CONVERT (FILEE) ==================== -->
+      <section class="panel active" id="panel-convert">
+        <header class="panel-header">
+          <div>
+            <h2>🔄 萬用檔案轉檔</h2>
+            <p>由開源引擎 <strong>Filee</strong> 驅動，支援 250+ 種格式（MOV → MP4、HEIC → JPG、Office、音訊、文件等）全程本機轉換。</p>
+          </div>
+          <div class="header-actions">
+            <span class="engine-status-pill" id="fileeStatusBadge">檢查引擎中...</span>
+            <button class="btn-secondary hidden" id="convertClearBtn">清空清單</button>
+          </div>
+        </header>
+
+        <!-- Filee Missing Setup Banner -->
+        <div class="setup-banner hidden" id="fileeSetupBanner">
+          <div class="setup-banner-text">
+            <strong>尚未偵測到 Filee 轉檔引擎</strong>
+            <p>點擊右側按鈕即可自動下載官方免安裝 Portable 版至本工具資料夾（MIT 開源授權），或於終端機執行 <code>winget install KnifeLemon.Filee</code> 後重新整理。</p>
+          </div>
+          <div class="setup-banner-actions">
+            <button class="btn-primary" id="fileeInstallBtn">
+              <span class="btn-label">一鍵下載 Filee Portable 版</span>
+            </button>
+            <button class="btn-secondary" id="fileeRecheckBtn">重新偵測</button>
+          </div>
+        </div>
+
+        <div class="dropzone" id="convertDropzone" data-multiple="true">
+          <input type="file" id="convertInput" multiple hidden />
+          <div class="dropzone-icon">🔄</div>
+          <div class="dropzone-title">將任意檔案拖曳至此，或點擊選擇檔案</div>
+          <div class="dropzone-sub">支援多檔批次轉檔與大檔案（如 MOV 影片）；所有轉檔皆在本機執行，僅首次使用進階格式時會自動下載開源引擎</div>
+        </div>
+
+        <div class="file-list-header hidden" id="convertListHeader">
+          <span id="convertStats">已選擇 0 個檔案</span>
+          <button class="btn-link" id="convertAddMoreBtn">+ 繼續加入檔案</button>
+        </div>
+
+        <div class="convert-file-list" id="convertFileList"></div>
+
+        <!-- Conversion Options Card -->
+        <div class="card hidden" id="convertOptionsCard">
+          <div class="convert-section">
+            <div class="convert-section-head">
+              <label>目標格式</label>
+              <span class="engine-hint hidden" id="convertEngineHint"></span>
+            </div>
+            <div class="format-chips" id="convertQuickChips"></div>
+            <div class="format-select-row">
+              <input type="text" id="convertFormatSearch" placeholder="搜尋格式（例如 mp4、jpg、pdf、webp）..." />
+              <select id="convertTargetSelect" aria-label="選擇目標格式"></select>
+            </div>
+            <p class="convert-warning hidden" id="convertNoCommonWarning"></p>
+          </div>
+
+          <div class="options-grid convert-extra-grid">
+            <div class="input-group">
+              <label for="convertQuality">輸出品質（選用）</label>
+              <select id="convertQuality">
+                <option value="" selected>預設（由 Filee 自動決定）</option>
+                <option value="90">高畫質（90）</option>
+                <option value="75">平衡（75）</option>
+                <option value="55">小體積（55）</option>
+              </select>
+            </div>
+            <div class="input-group">
+              <label>輸出方式</label>
+              <div class="output-mode-row" role="radiogroup" aria-label="輸出方式">
+                <label class="mode-pill">
+                  <input type="radio" name="convertOutputMode" value="download" checked />
+                  <span>瀏覽器下載</span>
+                </label>
+                <label class="mode-pill">
+                  <input type="radio" name="convertOutputMode" value="local_folder" />
+                  <span>直接存到本機資料夾（適合大影片／多檔）</span>
+                </label>
+              </div>
+            </div>
+          </div>
+
+          <div class="folder-picker-group hidden" id="convertFolderGroup">
+            <label for="convertOutputDir">本機輸出資料夾（同名檔案會自動加編號，不覆蓋原檔）</label>
+            <div class="folder-picker-row">
+              <input type="text" id="convertOutputDir" placeholder="例如 C:\Users\...\Downloads\FileTools_Output" />
+              <button type="button" class="btn-secondary" id="convertPickFolderBtn">📂 瀏覽...</button>
+            </div>
+          </div>
+
+          <div class="action-bar-inline">
+            <button class="btn-primary" id="convertRunBtn">
+              <span class="btn-label">開始轉檔</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Progress & Result Card -->
+        <div class="card hidden" id="convertProgressCard">
+          <div class="progress-header">
+            <div>
+              <strong id="convertJobTitle">轉檔進行中...</strong>
+              <p class="progress-sub" id="convertJobMessage">準備中...</p>
+            </div>
+            <div class="progress-actions">
+              <button class="btn-secondary hidden" id="convertCancelBtn">停止取消</button>
+              <button class="btn-primary hidden" id="convertDownloadBtn">⬇️ 下載結果</button>
+              <button class="btn-primary hidden" id="convertOpenFolderBtn">📂 開啟輸出資料夾</button>
+            </div>
+          </div>
+          <div class="progress-bar-track">
+            <div class="progress-bar-fill" id="convertProgressFill" style="width: 0%"></div>
+          </div>
+          <div class="job-file-list" id="convertJobFileList"></div>
+        </div>
+      </section>
+
+      <!-- ==================== 1. MERGE ==================== -->
+      <section class="panel" id="panel-merge">
+        <header class="panel-header">
+          <div>
+            <h2>📑 合併 PDF</h2>
+            <p>拖曳多個 PDF 檔案進來，可自由拖曳卡片調整合併順序，一鍵合成單一檔案。</p>
+          </div>
+          <div class="header-actions">
+            <button class="btn-secondary hidden" id="mergeClearBtn">清空清單</button>
+          </div>
+        </header>
+
+        <div class="dropzone" id="mergeDropzone" data-accept=".pdf,application/pdf" data-multiple="true">
+          <input type="file" id="mergeInput" accept=".pdf,application/pdf" multiple hidden />
+          <div class="dropzone-icon">📄</div>
+          <div class="dropzone-title">將多個 PDF 拖曳至此，或點擊選擇檔案</div>
+          <div class="dropzone-sub">支援一次加入多個檔案，稍後可拖曳調整先後順序</div>
+        </div>
+
+        <div class="file-list-header hidden" id="mergeListHeader">
+          <span id="mergeStats">已選擇 0 個檔案</span>
+          <button class="btn-link" id="mergeAddMoreBtn">+ 繼續加入 PDF</button>
+        </div>
+
+        <div class="sortable-list" id="mergeList"></div>
+
+        <div class="action-bar hidden" id="mergeActionBar">
+          <div class="input-group">
+            <label for="mergeOutputName">輸出檔名</label>
+            <input type="text" id="mergeOutputName" value="合併文件.pdf" placeholder="合併文件.pdf" />
+          </div>
+          <button class="btn-primary" id="mergeRunBtn">
+            <span class="btn-label">開始合併並下載</span>
+          </button>
+        </div>
+      </section>
+
+      <!-- ==================== 2. SPLIT ==================== -->
+      <section class="panel" id="panel-split">
+        <header class="panel-header">
+          <div>
+            <h2>✂️ 拆分 / 擷取頁面</h2>
+            <p>直接點選頁面縮圖，或輸入頁碼範圍（例如 <code>1-3, 5, 8-10</code>），兩者會即時同步。</p>
+          </div>
+          <div class="header-actions">
+            <button class="btn-secondary hidden" id="splitClearBtn">更換檔案</button>
+          </div>
+        </header>
+
+        <div class="dropzone" id="splitDropzone" data-accept=".pdf,application/pdf">
+          <input type="file" id="splitInput" accept=".pdf,application/pdf" hidden />
+          <div class="dropzone-icon">✂️</div>
+          <div class="dropzone-title">拖曳一份 PDF 至此，或點擊選擇檔案</div>
+          <div class="dropzone-sub">自動產生每一頁的預覽縮圖，方便精準挑選</div>
+        </div>
+
+        <div class="split-workspace hidden" id="splitWorkspace">
+          <div class="file-summary-card" id="splitFileSummary"></div>
+
+          <div class="split-controls card">
+            <div class="control-row">
+              <div class="input-group grow">
+                <label for="splitRangeInput">頁碼範圍（與下方縮圖即時同步）</label>
+                <input type="text" id="splitRangeInput" placeholder="例如：1-3, 5, 8-10" />
+              </div>
+              <div class="quick-select-btns">
+                <button class="btn-chip" id="splitSelectAll">全選</button>
+                <button class="btn-chip" id="splitSelectNone">取消全選</button>
+                <button class="btn-chip" id="splitSelectOdd">奇數頁</button>
+                <button class="btn-chip" id="splitSelectEven">偶數頁</button>
+              </div>
+            </div>
+
+            <div class="control-row">
+              <div class="segmented" role="radiogroup" aria-label="拆分模式">
+                <label class="seg-option">
+                  <input type="radio" name="splitMode" value="extract" checked />
+                  <span>擷取成單一 PDF</span>
+                </label>
+                <label class="seg-option">
+                  <input type="radio" name="splitMode" value="each_page" />
+                  <span>每頁拆成獨立 PDF（打包 ZIP）</span>
+                </label>
+              </div>
+              <div class="input-group">
+                <label for="splitOutputName">輸出檔名</label>
+                <input type="text" id="splitOutputName" placeholder="自動命名" />
+              </div>
+              <button class="btn-primary" id="splitRunBtn">
+                <span class="btn-label">開始拆分並下載</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="thumb-hint" id="splitHint">點擊縮圖選取頁面（按住 Shift 可連續選取）</div>
+          <div class="thumb-grid" id="splitThumbGrid"></div>
+        </div>
+      </section>
+
+      <!-- ==================== 3. UNLOCK ==================== -->
+      <section class="panel" id="panel-unlock">
+        <header class="panel-header">
+          <div>
+            <h2>🔓 解除 PDF 密碼</h2>
+            <p>自動偵測檔案加密類型：若僅為「限制列印／複製」，免輸入密碼即可一鍵解除。</p>
+          </div>
+          <div class="header-actions">
+            <button class="btn-secondary hidden" id="unlockClearBtn">更換檔案</button>
+          </div>
+        </header>
+
+        <div class="dropzone" id="unlockDropzone" data-accept=".pdf,application/pdf">
+          <input type="file" id="unlockInput" accept=".pdf,application/pdf" hidden />
+          <div class="dropzone-icon">🔐</div>
+          <div class="dropzone-title">拖曳加密的 PDF 至此，或點擊選擇檔案</div>
+          <div class="dropzone-sub">解密後的檔案將永久移除開啟密碼與權限限制</div>
+        </div>
+
+        <div class="card hidden" id="unlockCard">
+          <div class="file-summary-card" id="unlockFileSummary"></div>
+          <div class="status-banner" id="unlockStatusBanner"></div>
+
+          <div class="password-row hidden" id="unlockPasswordRow">
+            <div class="input-group grow">
+              <label for="unlockPasswordInput">PDF 開啟密碼</label>
+              <div class="password-wrap">
+                <input type="password" id="unlockPasswordInput" placeholder="請輸入此 PDF 的開啟密碼" autocomplete="off" />
+                <button type="button" class="btn-icon" id="togglePwdVis" title="顯示／隱藏密碼">👁️</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="action-bar-inline">
+            <button class="btn-primary" id="unlockRunBtn">
+              <span class="btn-label">解除密碼並下載</span>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== 4. COMPRESS ==================== -->
+      <section class="panel" id="panel-compress">
+        <header class="panel-header">
+          <div>
+            <h2>🗜️ 壓縮 PDF</h2>
+            <p>智慧重壓縮內嵌圖片並清理冗餘結構，保留文字清晰度，並即時顯示瘦身比例。</p>
+          </div>
+          <div class="header-actions">
+            <button class="btn-secondary hidden" id="compressClearBtn">更換檔案</button>
+          </div>
+        </header>
+
+        <div class="dropzone" id="compressDropzone" data-accept=".pdf,application/pdf">
+          <input type="file" id="compressInput" accept=".pdf,application/pdf" hidden />
+          <div class="dropzone-icon">🗜️</div>
+          <div class="dropzone-title">拖曳要壓縮的 PDF 至此，或點擊選擇檔案</div>
+          <div class="dropzone-sub">適合掃描檔、簡報檔或超過寄信／表單大小限制的 PDF</div>
+        </div>
+
+        <div class="card hidden" id="compressCard">
+          <div class="file-summary-card" id="compressFileSummary"></div>
+
+          <div class="preset-grid" role="radiogroup" aria-label="壓縮等級">
+            <label class="preset-card">
+              <input type="radio" name="compressLevel" value="light" />
+              <div class="preset-body">
+                <strong>✨ 輕度壓縮（高畫質）</strong>
+                <span>保留高解析度圖片，適合正式文件與列印</span>
+              </div>
+            </label>
+            <label class="preset-card">
+              <input type="radio" name="compressLevel" value="balanced" checked />
+              <div class="preset-body">
+                <strong>⚖️ 平衡壓縮（推薦）</strong>
+                <span>畫質與體積最佳平衡，適合日常分享與寄信</span>
+              </div>
+            </label>
+            <label class="preset-card">
+              <input type="radio" name="compressLevel" value="extreme" />
+              <div class="preset-body">
+                <strong>🚀 極致壓縮（最小體積）</strong>
+                <span>大幅縮小檔案，適合網頁表單上傳大小限制</span>
+              </div>
+            </label>
+          </div>
+
+          <div class="compress-result hidden" id="compressResult"></div>
+
+          <div class="action-bar-inline">
+            <button class="btn-primary" id="compressRunBtn">
+              <span class="btn-label">開始壓縮</span>
+            </button>
+            <button class="btn-success hidden" id="compressDownloadBtn">⬇️ 下載壓縮後的 PDF</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== 5. IMAGES TO PDF ==================== -->
+      <section class="panel" id="panel-images">
+        <header class="panel-header">
+          <div>
+            <h2>🖼️ 照片轉 PDF</h2>
+            <p>支援 JPG、PNG、WEBP 等常見圖片，自動修正手機拍照方向，可拖曳排序與單張旋轉。</p>
+          </div>
+          <div class="header-actions">
+            <button class="btn-secondary hidden" id="imagesClearBtn">清空圖片</button>
+          </div>
+        </header>
+
+        <div class="dropzone" id="imagesDropzone" data-accept="image/*" data-multiple="true">
+          <input type="file" id="imagesInput" accept="image/*" multiple hidden />
+          <div class="dropzone-icon">🖼️</div>
+          <div class="dropzone-title">將多張照片拖曳至此，或點擊選擇圖片</div>
+          <div class="dropzone-sub">支援 JPG、PNG、WEBP、BMP、TIFF，可隨時拖曳調整頁面順序</div>
+        </div>
+
+        <div class="file-list-header hidden" id="imagesListHeader">
+          <span id="imagesStats">已選擇 0 張圖片</span>
+          <button class="btn-link" id="imagesAddMoreBtn">+ 繼續加入圖片</button>
+        </div>
+
+        <div class="image-grid" id="imagesGrid"></div>
+
+        <div class="card hidden" id="imagesOptionsCard">
+          <div class="options-grid">
+            <div class="input-group">
+              <label for="imgPageSize">頁面尺寸</label>
+              <select id="imgPageSize">
+                <option value="a4" selected>A4 標準紙張</option>
+                <option value="fit">自動符合每張圖片原始比例</option>
+                <option value="letter">Letter（美規）</option>
+              </select>
+            </div>
+            <div class="input-group">
+              <label for="imgOrientation">頁面方向</label>
+              <select id="imgOrientation">
+                <option value="auto" selected>自動依照片長寬決定</option>
+                <option value="portrait">一律直向</option>
+                <option value="landscape">一律橫向</option>
+              </select>
+            </div>
+            <div class="input-group">
+              <label for="imgMargin">邊距留白</label>
+              <select id="imgMargin">
+                <option value="none">無邊距（滿版）</option>
+                <option value="small" selected>窄邊距（推薦）</option>
+                <option value="normal">標準邊距</option>
+              </select>
+            </div>
+            <div class="input-group">
+              <label for="imgOutputName">輸出檔名</label>
+              <input type="text" id="imgOutputName" value="照片集.pdf" placeholder="照片集.pdf" />
+            </div>
+          </div>
+
+          <div class="action-bar-inline">
+            <button class="btn-primary" id="imagesRunBtn">
+              <span class="btn-label">轉換成 PDF 並下載</span>
+            </button>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Toast Container -->
+  <div class="toast-container" id="toastContainer" aria-live="polite"></div>
+
+  <script src="/static/utils.js"></script>
+  <script src="/static/app.js"></script>
+  <script src="/static/convert.js"></script>
+</body>
+</html>

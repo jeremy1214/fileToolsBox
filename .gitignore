@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+
+# Downloaded third-party Filee portable binaries (auto-installed via UI)
+bin/filee/
+bin/filee_staging/
+bin/filee_data_backup/
+
+# Internal planning docs
+docs/superpowers/
+
+# OS & IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
