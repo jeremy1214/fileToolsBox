@@ -101,6 +101,7 @@ class TestCreateShortcut(unittest.TestCase):
         script = create_shortcut.build_shortcut_ps_script(base, base / "start.bat", base / "app.ico")
         self.assertIn("O''Brien", script)
         self.assertIn("start.bat", script)
+        self.assertIn("UTF8", script)
         self.assertEqual(create_shortcut.TARGET_BAT.name, "start.bat")
 
 

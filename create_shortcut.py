@@ -38,6 +38,7 @@ def build_shortcut_ps_script(base_dir: Path, target_bat: Path, ico_path: Path) -
     esc_base = str(base_dir).replace("'", "''")
     esc_ico = str(ico_path).replace("'", "''")
     return f"""
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $ws = New-Object -ComObject WScript.Shell
 $desktop = [Environment]::GetFolderPath('Desktop')
 $lnkPath = Join-Path $desktop '檔案職人工具箱.lnk'
@@ -60,10 +61,12 @@ def create_desktop_shortcut() -> None:
         ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=True,
     )
     print(f"[完成] 已產生圖示：{ICO_PATH}")
-    print(f"[完成] 已建立桌面捷徑：{res.stdout.strip()}")
+    print(f"[完成] 已建立桌面捷徑：{(res.stdout or '').strip()}")
 
 
 if __name__ == "__main__":
