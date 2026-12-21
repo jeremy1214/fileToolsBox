@@ -11,6 +11,10 @@ class TestLocalFs(unittest.TestCase):
         expected = Path.home() / "Downloads" / "FileTools_Output"
         self.assertEqual(local_fs.default_output_dir(), expected)
 
+    def test_default_yt_download_dir(self):
+        expected = Path.home() / "Downloads"
+        self.assertEqual(local_fs.default_yt_download_dir(), expected)
+
     def test_resolve_unique_path_disambiguates_collisions(self):
         with tempfile.TemporaryDirectory() as td:
             d = Path(td)

@@ -11,6 +11,11 @@ def default_output_dir() -> Path:
     return Path.home() / "Downloads" / "FileTools_Output"
 
 
+def default_yt_download_dir() -> Path:
+    """Return the default Windows local output directory for YouTube downloads."""
+    return Path.home() / "Downloads"
+
+
 def validate_output_dir(path_str: str, create: bool = True) -> Path:
     """Validate that path_str is a writable directory (creating it if allowed)."""
     if not path_str or not path_str.strip():

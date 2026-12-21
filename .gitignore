@@ -15,6 +15,9 @@ bin/filee_data_backup/
 # Internal planning docs
 docs/superpowers/
 
+# Sensitive local cookies (YouTube Downloader)
+cookie.txt
+
 # OS & IDE
 .DS_Store
 Thumbs.db
