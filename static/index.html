@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>檔案職人工具箱 — 本機離線處理</title>
+  <title>檔案職人工具箱 — 本機處理</title>
   <link rel="stylesheet" href="/static/style.css" />
 </head>
 <body>
@@ -21,7 +21,7 @@
         </div>
         <div>
           <h1 class="brand-title">檔案職人工具箱</h1>
-          <span class="brand-badge">🔒 本機離線處理</span>
+          <span class="brand-badge">🔒 本機處理・免上傳</span>
         </div>
       </div>
 
@@ -32,6 +32,13 @@
           <span class="nav-text">
             <strong>萬用檔案轉檔</strong>
             <small>250+ 格式・影音／圖片／文件</small>
+          </span>
+        </button>
+        <button class="nav-item" data-tab="yt" role="tab" aria-selected="false">
+          <span class="nav-emoji">▶️</span>
+          <span class="nav-text">
+            <strong>YouTube 下載</strong>
+            <small>MP4 高畫質・純音訊 MP3</small>
           </span>
         </button>
 
@@ -78,7 +85,7 @@
           <span id="themeIcon">🌙</span>
           <span id="themeLabel">深色模式</span>
         </button>
-        <p class="privacy-note">所有檔案皆在本機記憶體處理，絕不經由網路上傳。</p>
+        <p class="privacy-note">本機檔案皆於電腦直接處理，絕不經由第三方雲端上傳。</p>
       </div>
     </aside>
 
@@ -197,6 +204,97 @@
             <div class="progress-bar-fill" id="convertProgressFill" style="width: 0%"></div>
           </div>
           <div class="job-file-list" id="convertJobFileList"></div>
+        </div>
+      </section>
+
+      <!-- ==================== 0.5 YOUTUBE DOWNLOADER ==================== -->
+      <section class="panel" id="panel-yt">
+        <header class="panel-header">
+          <div>
+            <h2>▶️ YouTube 下載</h2>
+            <p>由 <strong>yt-dlp</strong> 與內建 FFmpeg 驅動，支援最高畫質 MP4、1080p MP4、純音訊 MP3 與播放清單下載。</p>
+          </div>
+          <div class="header-actions">
+            <span class="engine-status-pill" id="ytStatusBadge">檢查引擎中...</span>
+            <button class="btn-secondary" id="ytUpdateBtn">
+              <span class="btn-label">🔄 更新 yt-dlp</span>
+            </button>
+          </div>
+        </header>
+
+        <div class="setup-banner hidden" id="ytSetupBanner">
+          <div class="setup-banner-text">
+            <strong>尚未偵測到 yt-dlp 或內建 FFmpeg 元件</strong>
+            <p id="ytSetupDetail">請執行 <code>.\.venv\Scripts\python.exe -m pip install -r requirements.txt</code> 後重新整理頁面。</p>
+          </div>
+          <div class="setup-banner-actions">
+            <button class="btn-secondary" id="ytRecheckBtn">重新偵測</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="input-group yt-url-group">
+            <label for="ytUrlInput">YouTube 網址</label>
+            <input type="url" id="ytUrlInput" placeholder="請貼上 YouTube 影片或播放清單網址（例如 https://www.youtube.com/watch?v=...）" autocomplete="off" />
+          </div>
+
+          <label class="yt-playlist-row hidden" id="ytPlaylistRow">
+            <input type="checkbox" id="ytPlaylistCheck" />
+            <span>偵測到播放清單連結（<code>list=</code>），勾選以下載整個清單（未勾選則僅下載單支影片）</span>
+          </label>
+
+          <div class="convert-section">
+            <div class="convert-section-head">
+              <label>下載格式</label>
+              <span class="yt-cookie-hint hidden" id="ytCookieHint">🍪 已啟用 cookie.txt</span>
+            </div>
+            <div class="output-mode-row" role="radiogroup" aria-label="下載格式">
+              <label class="mode-pill">
+                <input type="radio" name="ytMode" value="best_mp4" checked />
+                <span>最高畫質 MP4</span>
+              </label>
+              <label class="mode-pill">
+                <input type="radio" name="ytMode" value="1080p_mp4" />
+                <span>1080p MP4</span>
+              </label>
+              <label class="mode-pill">
+                <input type="radio" name="ytMode" value="mp3" />
+                <span>純音訊 MP3（192k）</span>
+              </label>
+            </div>
+          </div>
+
+          <div class="folder-picker-group">
+            <label for="ytOutputDir">下載資料夾</label>
+            <div class="folder-picker-row">
+              <input type="text" id="ytOutputDir" placeholder="例如 C:\Users\...\Downloads" />
+              <button type="button" class="btn-secondary" id="ytPickFolderBtn">📂 瀏覽...</button>
+            </div>
+          </div>
+
+          <div class="action-bar-inline">
+            <button class="btn-primary" id="ytRunBtn">
+              <span class="btn-label">開始下載</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="card hidden" id="ytProgressCard">
+          <div class="progress-header">
+            <div>
+              <strong id="ytJobTitle">下載進行中...</strong>
+              <p class="progress-sub" id="ytJobMessage">準備中...</p>
+              <p class="yt-job-meta hidden" id="ytJobMeta"></p>
+            </div>
+            <div class="progress-actions">
+              <button class="btn-secondary hidden" id="ytCancelBtn">停止取消</button>
+              <button class="btn-primary hidden" id="ytOpenFolderBtn">📂 開啟下載資料夾</button>
+            </div>
+          </div>
+          <div class="progress-bar-track">
+            <div class="progress-bar-fill" id="ytProgressFill" style="width: 0%"></div>
+          </div>
+          <div class="job-file-list" id="ytOutputList"></div>
         </div>
       </section>
 
@@ -471,5 +569,6 @@
   <script src="/static/utils.js"></script>
   <script src="/static/app.js"></script>
   <script src="/static/convert.js"></script>
+  <script src="/static/yt.js"></script>
 </body>
 </html>

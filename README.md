@@ -4,7 +4,7 @@
 [![Platform: Windows](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6.svg)](#系統需求)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB.svg)](#系統需求)
 
-專為日常使用設計的繁體中文 **本機離線檔案處理工具箱**，整合 **PDF 編輯工具** 與 **Filee 萬用轉檔引擎**。所有檔案皆於本機處理，絕不上傳任何外部雲端伺服器。
+專為日常使用設計的繁體中文 **本機檔案處理工具箱**，整合 **PDF 編輯工具**、**Filee 萬用轉檔引擎** 與 **YouTube 下載器**。所有本機檔案皆於電腦直接處理，絕不上傳任何外部雲端伺服器。
 
 ---
 
@@ -18,6 +18,11 @@
     - **瀏覽器下載**：單檔直接下載、多檔自動打包 ZIP。
     - **直接存到本機資料夾**：免打包 ZIP、同名自動加 `_1`/`_2` 編號不覆蓋，完成後可一鍵開啟資料夾。
   - 首次使用若尚未安裝 Filee，網頁介面提供 **一鍵下載官方 Portable 版**，也可自行透過 `winget install KnifeLemon.Filee` 安裝。
+- **▶️ YouTube 下載（由 [yt-dlp](https://github.com/yt-dlp/yt-dlp) + 內建 FFmpeg 驅動）**
+  - 支援 **最高畫質 MP4**、**1080p MP4** 與 **純音訊 MP3（192k）**。
+  - 自動偵測播放清單連結（`list=`），可自由勾選下載整個清單或僅下載單支影片。
+  - 支援即時進度條、速度／剩餘時間顯示、中途取消與網頁端一鍵更新 `yt-dlp`。
+  - 預設下載至使用者 `Downloads` 資料夾，可自訂輸出路徑；若於專案根目錄放置 `cookie.txt` 將自動啟用。
 
 ### PDF 工具
 - **📑 合併 PDF**：拖曳加入多份 PDF，支援首頁縮圖預覽與拖曳調整順序，一鍵合併。
@@ -88,9 +93,11 @@ python -m venv .venv
 
 ```text
 FilesTools/
-├── app.py                  # FastAPI 後端與 PDF / 轉檔 API 路由
+├── app.py                  # FastAPI 後端與 PDF / 轉檔 / YouTube API 路由
 ├── convert_jobs.py         # 萬用轉檔非同步任務管理、SSE 推播與暫存清理
 ├── filee_service.py        # Filee CLI 偵測、Portable 一鍵下載與轉檔呼叫
+├── yt_service.py           # yt-dlp / imageio-ffmpeg 下載封裝與更新
+├── yt_jobs.py              # YouTube 下載非同步任務管理、SSE 推播與取消
 ├── local_fs.py             # Windows 本機資料夾驗證、選取視窗與 Explorer 開啟
 ├── create_shortcut.py      # 產生 app.ico 與 Windows 桌面捷徑
 ├── start.bat               # Windows 一鍵初始化並啟動工具箱
@@ -100,7 +107,8 @@ FilesTools/
 │   ├── style.css
 │   ├── utils.js
 │   ├── app.js
-│   └── convert.js
+│   ├── convert.js
+│   └── yt.js
 ├── tests/                  # 單元與整合測試
 ├── requirements.txt
 ├── LICENSE
@@ -113,6 +121,8 @@ FilesTools/
 
 本專案整合以下優秀的開源工具與套件：
 - [Filee](https://github.com/KnifeLemon/Filee)（MIT License）— 萬用檔案轉檔引擎
+- [yt-dlp](https://github.com/yt-dlp/yt-dlp)（Unlicense）— YouTube 影音下載核心
+- [imageio-ffmpeg](https://github.com/imageio/imageio-ffmpeg)（BSD-2-Clause）— 內建 FFmpeg 執行檔包裝
 - [PyMuPDF](https://github.com/pymupdf/PyMuPDF)（AGPL-3.0）— PDF 解析、合併、拆分與壓縮
 - [pikepdf](https://github.com/pikepdf/pikepdf)（MPL-2.0）— PDF 加密偵測與解密
 - [FastAPI](https://github.com/fastapi/fastapi) / [Uvicorn](https://github.com/encode/uvicorn) / [Pillow](https://python-pillow.org/)
