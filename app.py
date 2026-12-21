@@ -19,13 +19,22 @@ from PIL import Image, ImageOps
 
 from convert_jobs import ConvertJobManager
 from filee_service import FileeService
-from local_fs import default_output_dir, open_folder_in_explorer, pick_folder_dialog
+from local_fs import (
+    default_output_dir,
+    default_yt_download_dir,
+    open_folder_in_explorer,
+    pick_folder_dialog,
+)
+from yt_jobs import YtJobManager
+from yt_service import YtService
 
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 
 filee_service = FileeService(BASE_DIR)
 convert_manager = ConvertJobManager(filee_service)
+yt_service = YtService(BASE_DIR)
+yt_manager = YtJobManager(yt_service)
 
 
 _ALLOWED_LOCAL_HOST_RE = re.compile(r"^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$", re.IGNORECASE)
@@ -53,7 +62,7 @@ async def lifespan(_app: FastAPI):
     try:
         yield
     finally:
-        await convert_manager.shutdown()
+        await asyncio.gather(convert_manager.shutdown(), yt_manager.shutdown(), return_exceptions=True)
 
 
 app = FastAPI(title="本機檔案職人工具箱", version="2.0.0", lifespan=lifespan)
@@ -768,6 +777,85 @@ async def cancel_convert_job(job_id: str):
     return JSONResponse(snap)
 
 
+# ==================== YouTube Downloader (yt-dlp) ====================
+
+
+@app.get("/api/yt/status")
+async def yt_status():
+    status = await asyncio.to_thread(yt_service.get_status)
+    payload = status.to_dict()
+    payload["default_output_dir"] = str(default_yt_download_dir())
+    return JSONResponse(payload)
+
+
+@app.post("/api/yt/update")
+async def yt_update():
+    try:
+        result = await asyncio.to_thread(yt_service.update_ytdlp)
+    except RuntimeError as exc:
+        msg = str(exc)
+        if "正在更新中" in msg:
+            raise HTTPException(status_code=409, detail=msg)
+        raise HTTPException(status_code=500, detail=msg)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"更新 yt-dlp 失敗：{exc}")
+    return JSONResponse(result)
+
+
+@app.post("/api/yt/jobs")
+async def create_yt_job(payload: dict = Body(...)):
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="無效的請求格式")
+    try:
+        snap = await yt_manager.create_job(
+            url=str(payload.get("url") or ""),
+            mode=str(payload.get("mode") or "best_mp4"),
+            is_playlist=bool(payload.get("is_playlist", False)),
+            output_dir=payload.get("output_dir"),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"建立下載任務失敗：{exc}")
+    return JSONResponse(snap)
+
+
+@app.get("/api/yt/jobs/{job_id}")
+async def get_yt_job(job_id: str):
+    snap = yt_manager.get_job(job_id)
+    if not snap:
+        raise HTTPException(status_code=404, detail="找不到指定的下載任務")
+    return JSONResponse(snap)
+
+
+@app.get("/api/yt/jobs/{job_id}/events")
+async def stream_yt_job_events(job_id: str):
+    if not yt_manager.get_job(job_id):
+        raise HTTPException(status_code=404, detail="找不到指定的下載任務")
+
+    async def _gen():
+        async for snap in yt_manager.subscribe(job_id):
+            yield f"data: {json.dumps(snap, ensure_ascii=False)}\n\n"
+
+    return StreamingResponse(
+        _gen(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@app.post("/api/yt/jobs/{job_id}/cancel")
+async def cancel_yt_job(job_id: str):
+    snap = await yt_manager.cancel_job(job_id)
+    if not snap:
+        raise HTTPException(status_code=404, detail="找不到指定的下載任務")
+    return JSONResponse(snap)
+
+
 @app.post("/api/pick-folder")
 async def api_pick_folder(payload: dict = Body(default_factory=dict)):
     initial_dir = payload.get("initial_dir") if isinstance(payload, dict) else None
@@ -818,7 +906,7 @@ if __name__ == "__main__":
     url = f"http://127.0.0.1:{port}"
     print(f"\n==========================================")
     print(f"  檔案職人工具箱已啟動：{url}")
-    print(f"  PDF 編輯 + Filee 萬用轉檔皆於本機處理")
+    print(f"  PDF 編輯 + Filee 萬用轉檔 + YouTube 下載皆於本機處理")
     print(f"  按 Ctrl+C 即可關閉工具箱")
     print(f"==========================================\n")
 
