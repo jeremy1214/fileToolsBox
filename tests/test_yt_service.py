@@ -66,7 +66,7 @@ class TestYtService(unittest.TestCase):
             cookie.write_text("# Netscape HTTP Cookie File\n", encoding="utf-8")
             with patch.object(yt_service, "_get_ffmpeg_exe", return_value="C:/ffmpeg.exe"):
                 opts_valid = svc.build_options("best_mp4", base, is_playlist=False)
-            self.assertEqual(opts_valid["cookiefile"], str(cookie))
+            self.assertEqual(opts_valid["cookiefile"], str(cookie.resolve()))
 
     def test_build_options_invalid_mode_raises(self):
         with tempfile.TemporaryDirectory() as td:

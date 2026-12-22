@@ -654,6 +654,7 @@ select:focus {
   align-items: center;
   justify-content: center;
   gap: 6px;
+  white-space: nowrap;
 }
 
 .btn-primary {
@@ -1119,8 +1120,7 @@ select:focus {
 }
 
 .format-select-row input,
-.format-select-row select,
-.folder-picker-row input {
+.format-select-row select {
   width: 100%;
   padding: 9px 12px;
   border-radius: var(--radius-sm);
@@ -1167,14 +1167,43 @@ select:focus {
 
 .folder-picker-group label {
   display: block;
-  font-size: 13px;
+  font-size: 0.82rem;
   font-weight: 600;
+  color: var(--text-muted);
   margin-bottom: 6px;
 }
 
 .folder-picker-row {
   display: flex;
-  gap: 8px;
+  align-items: stretch;
+  gap: 10px;
+}
+
+.folder-picker-row input {
+  flex: 1;
+  min-width: 0;
+  height: 40px;
+  padding: 0 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 14px;
+}
+
+.folder-picker-row .btn-secondary {
+  flex-shrink: 0;
+  height: 40px;
+  padding: 0 16px;
+  background: var(--surface-2);
+  border-color: var(--border);
+  font-size: 0.88rem;
+}
+
+.folder-picker-row .btn-secondary:hover {
+  border-color: var(--primary);
+  color: var(--primary);
+  background: var(--primary-soft);
 }
 
 .progress-header {

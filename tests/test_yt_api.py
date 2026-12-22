@@ -75,8 +75,12 @@ class TestYtApi(unittest.TestCase):
         app_module.yt_manager = self._orig_mgr
 
     def _request_json(self, method: str, path: str, payload=None):
-        body = json.dumps(payload).encode("utf-8") if payload is not None else None
-        headers = {"Content-Type": "application/json"} if payload is not None else {}
+        if payload is not None:
+            body = json.dumps(payload).encode("utf-8")
+            headers = {"Content-Type": "application/json"}
+        else:
+            body = b"" if method == "POST" else None
+            headers = {}
         req = urllib.request.Request(f"{self.base_url}{path}", data=body, headers=headers, method=method)
         try:
             with urllib.request.urlopen(req, timeout=10) as resp:
@@ -134,16 +138,16 @@ class TestYtApi(unittest.TestCase):
             self.assertEqual(snap["status"], "done")
 
     def test_yt_cancel_unknown_job_returns_404(self):
-        status, _ = self._request_json("POST", "/api/yt/jobs/does-not-exist/cancel", {})
+        status, _ = self._request_json("POST", "/api/yt/jobs/does-not-exist/cancel")
         self.assertEqual(status, 404)
 
     def test_yt_update_endpoint_and_conflict(self):
-        status, data = self._request_json("POST", "/api/yt/update", {})
+        status, data = self._request_json("POST", "/api/yt/update")
         self.assertEqual(status, 200)
         self.assertTrue(data["ok"])
 
         self.mock_svc.update_behavior = lambda: (_ for _ in ()).throw(RuntimeError("yt-dlp 正在更新中，請稍候"))
-        status, _ = self._request_json("POST", "/api/yt/update", {})
+        status, _ = self._request_json("POST", "/api/yt/update")
         self.assertEqual(status, 409)
 
 
