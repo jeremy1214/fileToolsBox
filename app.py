@@ -61,6 +61,25 @@ def binary_download_response(
     return StreamingResponse(io.BytesIO(data), media_type=media_type, headers=headers)
 
 
+def sse_job_response(manager: Any, job_id: str, not_found_detail: str) -> StreamingResponse:
+    if not manager.get_job(job_id):
+        raise HTTPException(status_code=404, detail=not_found_detail)
+
+    async def _gen():
+        async for snap in manager.subscribe(job_id):
+            yield f"data: {json.dumps(snap, ensure_ascii=False)}\n\n"
+
+    return StreamingResponse(
+        _gen(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
 def _raise_pdf_http_error(exc: Exception) -> None:
     if isinstance(exc, PdfInputError):
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -342,22 +361,7 @@ def create_app(
 
     @application.get("/api/convert/jobs/{job_id}/events")
     async def stream_convert_job_events(job_id: str):
-        if not convert_mgr.get_job(job_id):
-            raise HTTPException(status_code=404, detail="找不到指定的轉檔任務")
-
-        async def _gen():
-            async for snap in convert_mgr.subscribe(job_id):
-                yield f"data: {json.dumps(snap, ensure_ascii=False)}\n\n"
-
-        return StreamingResponse(
-            _gen(),
-            media_type="text/event-stream",
-            headers={
-                "Cache-Control": "no-cache",
-                "Connection": "keep-alive",
-                "X-Accel-Buffering": "no",
-            },
-        )
+        return sse_job_response(convert_mgr, job_id, "找不到指定的轉檔任務")
 
     @application.get("/api/convert/jobs/{job_id}/download")
     async def download_convert_job(job_id: str):
@@ -436,22 +440,7 @@ def create_app(
 
     @application.get("/api/yt/jobs/{job_id}/events")
     async def stream_yt_job_events(job_id: str):
-        if not yt_mgr.get_job(job_id):
-            raise HTTPException(status_code=404, detail="找不到指定的下載任務")
-
-        async def _gen():
-            async for snap in yt_mgr.subscribe(job_id):
-                yield f"data: {json.dumps(snap, ensure_ascii=False)}\n\n"
-
-        return StreamingResponse(
-            _gen(),
-            media_type="text/event-stream",
-            headers={
-                "Cache-Control": "no-cache",
-                "Connection": "keep-alive",
-                "X-Accel-Buffering": "no",
-            },
-        )
+        return sse_job_response(yt_mgr, job_id, "找不到指定的下載任務")
 
     @application.post("/api/yt/jobs/{job_id}/cancel")
     async def cancel_yt_job(job_id: str):

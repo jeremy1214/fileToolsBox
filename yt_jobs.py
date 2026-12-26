@@ -1,16 +1,14 @@
 import asyncio
 import threading
-import time
 import urllib.parse
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, AsyncIterator, Dict, List, Optional
 
+from job_runtime import JobHandle, JobHub, TERMINAL_STATUSES
 from local_fs import validate_output_dir
 from yt_service import VALID_MODES, YtDownloadCancelled
-
-TERMINAL_STATUSES = ("done", "failed", "cancelled")
 
 
 def default_yt_download_dir() -> Path:
@@ -38,7 +36,7 @@ class YtDownloadJob:
     mode: str
     is_playlist: bool
     output_dir: Path
-    status: str = "queued"  # queued | running | done | failed | cancelled
+    status: str = "queued"
     percent: int = 0
     message: str = "準備中..."
     speed: Optional[str] = None
@@ -46,11 +44,6 @@ class YtDownloadJob:
     current_title: Optional[str] = None
     output_files: List[Path] = field(default_factory=list)
     error: Optional[str] = None
-    created_at: float = field(default_factory=time.time)
-    finished_at: Optional[float] = None
-    cancel_event: threading.Event = field(default_factory=threading.Event)
-    task: Optional[asyncio.Task] = None
-    subscribers: List[asyncio.Queue] = field(default_factory=list)
 
     def to_snapshot(self) -> Dict[str, Any]:
         return {
@@ -74,27 +67,7 @@ class YtDownloadJob:
 class YtJobManager:
     def __init__(self, yt_service: Any, ttl_seconds: int = 1800):
         self.yt_service = yt_service
-        self.ttl_seconds = ttl_seconds
-        self._jobs: Dict[str, YtDownloadJob] = {}
-
-    def _evict_expired(self) -> None:
-        now = time.time()
-        for jid, job in list(self._jobs.items()):
-            if job.finished_at is not None and (now - job.finished_at) > self.ttl_seconds:
-                self._jobs.pop(jid, None)
-
-    def _broadcast(self, job: YtDownloadJob) -> None:
-        snap = job.to_snapshot()
-        for q in list(job.subscribers):
-            if q.full():
-                try:
-                    q.get_nowait()
-                except asyncio.QueueEmpty:
-                    pass
-            try:
-                q.put_nowait(snap)
-            except asyncio.QueueFull:
-                pass
+        self._hub = JobHub(ttl_seconds=ttl_seconds)
 
     async def create_job(
         self,
@@ -103,8 +76,6 @@ class YtJobManager:
         is_playlist: bool = False,
         output_dir: Optional[str] = None,
     ) -> Dict[str, Any]:
-        self._evict_expired()
-
         status = await asyncio.to_thread(self.yt_service.get_status)
         if not status.available:
             raise ValueError(
@@ -126,15 +97,17 @@ class YtJobManager:
             is_playlist=bool(is_playlist),
             output_dir=resolved_dir,
         )
-        self._jobs[job.job_id] = job
-        job.task = asyncio.create_task(self._run_job(job))
-        return job.to_snapshot()
+        return self._hub.submit(
+            job.job_id,
+            job.to_snapshot(),
+            lambda handle: self._run_job(job, handle),
+        )
 
-    async def _run_job(self, job: YtDownloadJob) -> None:
+    async def _run_job(self, job: YtDownloadJob, handle: JobHandle) -> None:
         loop = asyncio.get_running_loop()
         job.status = "running"
         job.message = "正在連線並解析影片..."
-        self._broadcast(job)
+        handle.publish(job.to_snapshot())
 
         def _apply_progress(evt: Dict[str, Any]) -> None:
             if job.status in TERMINAL_STATUSES:
@@ -146,15 +119,21 @@ class YtJobManager:
             job.eta = evt.get("eta")
             if evt.get("filename"):
                 job.current_title = str(evt["filename"])
-            if st == "processing":
-                job.message = "正在合併／轉檔處理中..."
-            else:
-                job.message = f"下載中... {job.percent}%"
-            self._broadcast(job)
+            job.message = "正在合併／轉檔處理中..." if st == "processing" else f"下載中... {job.percent}%"
+            handle.publish(job.to_snapshot())
 
         def _on_progress(evt: Dict[str, Any]) -> None:
             loop.call_soon_threadsafe(_apply_progress, evt)
 
+        thread_cancel = threading.Event()
+        if handle.cancel_event.is_set():
+            thread_cancel.set()
+
+        async def _bridge_cancel() -> None:
+            await handle.cancel_event.wait()
+            thread_cancel.set()
+
+        bridge = asyncio.create_task(_bridge_cancel())
         try:
             produced = await asyncio.to_thread(
                 self.yt_service.download,
@@ -163,7 +142,7 @@ class YtJobManager:
                 job.output_dir,
                 job.is_playlist,
                 _on_progress,
-                job.cancel_event,
+                thread_cancel,
             )
             job.output_files = produced
             job.status = "done"
@@ -183,68 +162,29 @@ class YtJobManager:
             job.error = str(exc)
             job.message = f"下載失敗：{exc}"
         finally:
-            job.finished_at = time.time()
-            self._broadcast(job)
+            if not bridge.done():
+                bridge.cancel()
+                try:
+                    await bridge
+                except asyncio.CancelledError:
+                    pass
+            handle.finish(job.to_snapshot())
 
     def get_job(self, job_id: str) -> Optional[Dict[str, Any]]:
-        job = self._jobs.get(job_id)
-        return job.to_snapshot() if job else None
+        return self._hub.get(job_id)
 
     async def wait_job(self, job_id: str) -> None:
-        job = self._jobs.get(job_id)
-        if job and job.task:
-            await job.task
+        await self._hub.wait(job_id)
 
     async def cancel_job(self, job_id: str) -> Optional[Dict[str, Any]]:
-        job = self._jobs.get(job_id)
-        if not job:
-            return None
-        job.cancel_event.set()
-        if job.status in ("queued", "running"):
-            job.message = "正在取消下載..."
-        self._broadcast(job)
-        return job.to_snapshot()
+        return self._hub.cancel(
+            job_id,
+            on_cancel=lambda s: {**s, "message": "正在取消下載..."},
+        )
 
     async def subscribe(self, job_id: str) -> AsyncIterator[Dict[str, Any]]:
-        job = self._jobs.get(job_id)
-        if not job:
-            return
-        q: asyncio.Queue = asyncio.Queue(maxsize=64)
-        job.subscribers.append(q)
-        try:
-            snap = job.to_snapshot()
+        async for snap in self._hub.subscribe(job_id):
             yield snap
-            if snap["status"] in TERMINAL_STATUSES:
-                return
-            while True:
-                try:
-                    event = await asyncio.wait_for(q.get(), timeout=15.0)
-                    yield event
-                    if event["status"] in TERMINAL_STATUSES:
-                        return
-                except asyncio.TimeoutError:
-                    cur = job.to_snapshot()
-                    yield cur
-                    if cur["status"] in TERMINAL_STATUSES:
-                        return
-        finally:
-            if q in job.subscribers:
-                job.subscribers.remove(q)
 
     async def shutdown(self) -> None:
-        tasks: List[asyncio.Task] = []
-        for job in list(self._jobs.values()):
-            job.cancel_event.set()
-            if job.task is not None and not job.task.done():
-                tasks.append(job.task)
-        if tasks:
-            try:
-                await asyncio.wait_for(
-                    asyncio.gather(*tasks, return_exceptions=True),
-                    timeout=5.0,
-                )
-            except asyncio.TimeoutError:
-                for t in tasks:
-                    if not t.done():
-                        t.cancel()
-        self._jobs.clear()
+        await self._hub.shutdown()

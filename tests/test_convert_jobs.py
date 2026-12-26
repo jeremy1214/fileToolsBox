@@ -2,9 +2,11 @@ import asyncio
 import io
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 
 from convert_jobs import ConvertJobManager, sanitize_filename
+from filee_service import FileeStatus
 
 
 class FakeUpload:
@@ -17,9 +19,18 @@ class FakeUpload:
 
 
 class FakeFileeService:
-    def __init__(self, fail_on=None, delay: float = 0.0):
+    def __init__(self, fail_on=None, delay: float = 0.0, installed: bool = True):
         self.fail_on = fail_on or set()
         self.delay = delay
+        self.installed = installed
+
+    def get_status(self):
+        return FileeStatus(
+            installed=self.installed,
+            executable="fake-filee" if self.installed else None,
+            source="portable" if self.installed else None,
+            version="1.0.0" if self.installed else None,
+        )
 
     async def run_convert(
         self,
@@ -48,6 +59,15 @@ class TestConvertJobs(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sanitize_filename("../../重要影片 01.mov"), "重要影片 01.mov")
         self.assertEqual(sanitize_filename("bad:name*?.mov"), "bad_name__.mov")
 
+    async def test_create_job_rejects_missing_filee_before_writing_temp_files(self):
+        with tempfile.TemporaryDirectory() as td:
+            temp_root = Path(td) / "tmp"
+            mgr = ConvertJobManager(FakeFileeService(installed=False), temp_root=temp_root)
+            with self.assertRaises(ValueError):
+                await mgr.create_job([FakeUpload("huge.mov", b"123456")], "mp4", "download")
+            self.assertFalse(temp_root.exists())
+            await mgr.shutdown()
+
     async def test_local_folder_mode_incremental_move_and_partial_success(self):
         with tempfile.TemporaryDirectory() as td:
             temp_root = Path(td) / "tmp"
@@ -74,11 +94,10 @@ class TestConvertJobs(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(final["failed_count"], 1)
             self.assertEqual((out_dir / "a.mp4").read_bytes(), b"existing")
             self.assertTrue((out_dir / "a_1.mp4").exists())
-            # Third file ("a.mov" deduplicated on input as "a_1.mov") should also exist safely
             produced = [p.name for p in out_dir.iterdir() if p.is_file()]
             self.assertEqual(len(produced), 3)
-            # Temp job dir cleaned up immediately after local_folder job finishes
             self.assertFalse((temp_root / snap["job_id"]).exists())
+            await mgr.shutdown()
 
     async def test_browser_download_mode_single_and_zip(self):
         with tempfile.TemporaryDirectory() as td:
@@ -98,6 +117,31 @@ class TestConvertJobs(unittest.IsolatedAsyncioTestCase):
             path2, name2, mime2 = mgr.prepare_download(s2["job_id"])
             self.assertTrue(name2.endswith(".zip"))
             self.assertEqual(mime2, "application/zip")
+            await mgr.shutdown()
+
+    async def test_prepare_download_concurrent_zip_creation_is_atomic(self):
+        with tempfile.TemporaryDirectory() as td:
+            temp_root = Path(td) / "tmp"
+            mgr = ConvertJobManager(FakeFileeService(), temp_root=temp_root)
+            snap = await mgr.create_job(
+                [FakeUpload("c1.mov", b"1" * 1024), FakeUpload("c2.mov", b"2" * 1024)],
+                "mp4",
+                "download",
+            )
+            await mgr.wait_job(snap["job_id"])
+
+            results = await asyncio.gather(
+                *[asyncio.to_thread(mgr.prepare_download, snap["job_id"]) for _ in range(6)]
+            )
+            zip_path = results[0][0]
+            for path, name, mime in results:
+                self.assertEqual(path, zip_path)
+                self.assertEqual(mime, "application/zip")
+                with zipfile.ZipFile(path, "r") as zf:
+                    self.assertEqual(sorted(zf.namelist()), ["c1.mp4", "c2.mp4"])
+            tmp_leftovers = list((temp_root / snap["job_id"]).glob("*.tmp"))
+            self.assertEqual(tmp_leftovers, [])
+            await mgr.shutdown()
 
     async def test_cancel_job_stops_remaining_files_and_cleans_queued_inputs(self):
         with tempfile.TemporaryDirectory() as td:
@@ -113,10 +157,10 @@ class TestConvertJobs(unittest.IsolatedAsyncioTestCase):
             await mgr.wait_job(snap["job_id"])
             final = mgr.get_job(snap["job_id"])
             self.assertEqual(final["status"], "cancelled")
-            # Queued temp input files must be deleted on cancel (no disk leak)
             input_dir = temp_root / snap["job_id"] / "input"
             remaining_inputs = list(input_dir.iterdir()) if input_dir.exists() else []
             self.assertEqual(remaining_inputs, [])
+            await mgr.shutdown()
 
 
 if __name__ == "__main__":

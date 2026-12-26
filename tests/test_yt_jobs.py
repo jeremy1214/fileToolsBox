@@ -107,10 +107,10 @@ class TestYtJobManager(unittest.IsolatedAsyncioTestCase):
 
         with tempfile.TemporaryDirectory() as td:
             mgr = YtJobManager(_MockYtService(behavior=_blocking))
-            await mgr.create_job(url="https://youtu.be/dQw4w9WgXcQ", output_dir=td)
+            snap = await mgr.create_job(url="https://youtu.be/dQw4w9WgXcQ", output_dir=td)
             await asyncio.wait_for(started.wait(), timeout=2.0)
             await mgr.shutdown()
-            self.assertEqual(len(mgr._jobs), 0)
+            self.assertIsNone(mgr.get_job(snap["job_id"]))
 
 
 if __name__ == "__main__":

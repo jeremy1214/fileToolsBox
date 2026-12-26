@@ -1,16 +1,17 @@
 import asyncio
 import mimetypes
+import os
 import re
 import shutil
 import tempfile
 import threading
-import time
 import uuid
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
 
+from job_runtime import JobHandle, JobHub
 from local_fs import resolve_unique_path, validate_output_dir
 
 CHUNK_SIZE = 1024 * 1024  # 1 MB streaming chunks
@@ -27,9 +28,7 @@ def sanitize_filename(name: str) -> str:
     raw = (name or "").replace("\\", "/")
     base = raw.rsplit("/", 1)[-1].strip()
     cleaned = _INVALID_WIN_CHARS.sub("_", base).strip(". ")
-    if not cleaned:
-        return "file"
-    return cleaned
+    return cleaned or "file"
 
 
 @dataclass
@@ -69,11 +68,6 @@ class ConvertJob:
     files: List[JobFileItem]
     status: str = "queued"  # queued | running | done | partial | failed | cancelled
     message: str = "準備中..."
-    created_at: float = field(default_factory=time.time)
-    finished_at: Optional[float] = None
-    cancel_event: asyncio.Event = field(default_factory=asyncio.Event)
-    task: Optional[asyncio.Task] = None
-    subscribers: List[asyncio.Queue] = field(default_factory=list)
 
     def to_snapshot(self) -> Dict[str, Any]:
         total = len(self.files)
@@ -109,9 +103,10 @@ class ConvertJobManager:
     ):
         self.filee_service = filee_service
         self.temp_root = Path(temp_root) if temp_root else Path(tempfile.gettempdir()) / "filetools_jobs"
-        self.ttl_seconds = ttl_seconds
-        self._jobs: Dict[str, ConvertJob] = {}
+        self._hub = JobHub(ttl_seconds=ttl_seconds)
+        self._job_meta: Dict[str, ConvertJob] = {}
         self._move_lock = threading.Lock()
+        self._zip_lock = threading.Lock()
 
     def cleanup_orphan_dirs(self) -> int:
         if not self.temp_root.is_dir():
@@ -123,25 +118,6 @@ class ConvertJobManager:
                 removed += 1
         return removed
 
-    def _cleanup_expired_jobs(self) -> None:
-        now = time.time()
-        expired_ids = [
-            jid
-            for jid, job in self._jobs.items()
-            if job.finished_at is not None and (now - job.finished_at) > self.ttl_seconds
-        ]
-        for jid in expired_ids:
-            self.cleanup_job(jid)
-            self._jobs.pop(jid, None)
-
-    def _broadcast(self, job: ConvertJob) -> None:
-        snap = job.to_snapshot()
-        for q in list(job.subscribers):
-            try:
-                q.put_nowait(snap)
-            except asyncio.QueueFull:
-                pass
-
     async def create_job(
         self,
         uploads: List[Any],
@@ -150,10 +126,12 @@ class ConvertJobManager:
         output_dir: Optional[str] = None,
         quality: Optional[int] = None,
     ) -> Dict[str, Any]:
-        self._cleanup_expired_jobs()
-
         if not uploads:
             raise ValueError("請至少選擇一個檔案")
+
+        status = await asyncio.to_thread(self.filee_service.get_status)
+        if not status.installed:
+            raise ValueError("尚未安裝 Filee，請先點擊「一鍵下載 Filee Portable 版」或透過 winget 安裝")
 
         clean_ext = (target_ext or "").strip().lower().lstrip(".")
         if not clean_ext or not re.match(r"^[a-z0-9][a-z0-9._+-]{0,20}$", clean_ext):
@@ -164,7 +142,7 @@ class ConvertJobManager:
 
         resolved_out_dir: Optional[Path] = None
         if output_mode == "local_folder":
-            resolved_out_dir = validate_output_dir(output_dir or "", create=True)
+            resolved_out_dir = await asyncio.to_thread(validate_output_dir, output_dir or "", True)
 
         if quality is not None:
             q_int = int(quality)
@@ -181,8 +159,7 @@ class ConvertJobManager:
         try:
             for idx, upload in enumerate(uploads):
                 orig_name = getattr(upload, "filename", None) or f"file_{idx + 1}"
-                safe_name = sanitize_filename(orig_name)
-                dest_path = resolve_unique_path(input_dir, safe_name)
+                dest_path = resolve_unique_path(input_dir, sanitize_filename(orig_name))
 
                 total_bytes = 0
                 with open(dest_path, "wb") as out_f:
@@ -198,12 +175,7 @@ class ConvertJobManager:
                     raise ValueError(f"檔案「{orig_name}」是空的")
 
                 items.append(
-                    JobFileItem(
-                        index=idx,
-                        original_name=orig_name,
-                        input_path=dest_path,
-                        size=total_bytes,
-                    )
+                    JobFileItem(index=idx, original_name=orig_name, input_path=dest_path, size=total_bytes)
                 )
         except Exception:
             shutil.rmtree(job_dir, ignore_errors=True)
@@ -218,21 +190,31 @@ class ConvertJobManager:
             job_dir=job_dir,
             files=items,
         )
-        self._jobs[job_id] = job
-        job.task = asyncio.create_task(self._run_job(job))
-        return job.to_snapshot()
+        self._job_meta[job_id] = job
 
-    async def _run_job(self, job: ConvertJob) -> None:
+        def _evict() -> None:
+            self._job_meta.pop(job_id, None)
+            if job.job_dir.exists():
+                shutil.rmtree(job.job_dir, ignore_errors=True)
+
+        return self._hub.submit(
+            job_id,
+            job.to_snapshot(),
+            lambda handle: self._run_job(job, handle),
+            on_evict=_evict,
+        )
+
+    async def _run_job(self, job: ConvertJob, handle: JobHandle) -> None:
         job.status = "running"
         job.message = "開始轉檔..."
-        self._broadcast(job)
+        handle.publish(job.to_snapshot())
 
         final_output_bucket = job.job_dir / "output"
         if job.output_mode == "download":
             final_output_bucket.mkdir(parents=True, exist_ok=True)
 
         for idx, item in enumerate(job.files):
-            if job.cancel_event.is_set():
+            if handle.cancel_event.is_set():
                 item.status = "cancelled"
                 item.message = "已取消"
                 try:
@@ -245,7 +227,7 @@ class ConvertJobManager:
             item.percent = 5
             item.message = "轉檔中..."
             job.message = f"正在處理（{idx + 1}/{len(job.files)}）：{item.original_name}"
-            self._broadcast(job)
+            handle.publish(job.to_snapshot())
 
             step_out_dir = job.job_dir / f"step_{idx}"
             step_out_dir.mkdir(parents=True, exist_ok=True)
@@ -256,7 +238,7 @@ class ConvertJobManager:
                 msg = evt.get("message") or evt.get("stage") or evt.get("event")
                 if msg:
                     _item.message = str(msg)
-                self._broadcast(job)
+                handle.publish(job.to_snapshot())
 
             try:
                 produced = await self.filee_service.run_convert(
@@ -265,7 +247,7 @@ class ConvertJobManager:
                     output_dir=step_out_dir,
                     quality=job.quality,
                     on_progress=_on_progress,
-                    cancel_event=job.cancel_event,
+                    cancel_event=handle.cancel_event,
                 )
 
                 dest_dir = job.output_dir if job.output_mode == "local_folder" else final_output_bucket
@@ -280,9 +262,7 @@ class ConvertJobManager:
                             moved_local.append(unique_dest)
                     return moved_local
 
-                moved = await asyncio.to_thread(_move_outputs)
-
-                item.output_files = moved
+                item.output_files = await asyncio.to_thread(_move_outputs)
                 item.status = "done"
                 item.percent = 100
                 item.message = "已完成"
@@ -294,19 +274,18 @@ class ConvertJobManager:
                 item.error = str(exc)
                 item.message = f"失敗：{exc}"
             finally:
-                # Immediately free temp input & per-step scratch space
                 try:
                     item.input_path.unlink(missing_ok=True)
                 except OSError:
                     pass
                 shutil.rmtree(step_out_dir, ignore_errors=True)
-                self._broadcast(job)
+                handle.publish(job.to_snapshot())
 
         succeeded = sum(1 for f in job.files if f.status == "done")
         failed = sum(1 for f in job.files if f.status == "failed")
         cancelled = sum(1 for f in job.files if f.status == "cancelled")
 
-        if job.cancel_event.is_set() or cancelled > 0:
+        if handle.cancel_event.is_set() or cancelled > 0:
             job.status = "cancelled"
             job.message = f"已取消（已完成 {succeeded} 個檔案）" if succeeded else "轉檔已取消"
         elif failed == 0 and succeeded > 0:
@@ -319,61 +298,26 @@ class ConvertJobManager:
             job.status = "failed"
             job.message = "轉檔失敗"
 
-        job.finished_at = time.time()
-
-        # In local_folder mode, outputs are already moved to user's folder; clean temp dir immediately
         if job.output_mode == "local_folder":
             shutil.rmtree(job.job_dir, ignore_errors=True)
 
-        self._broadcast(job)
+        handle.finish(job.to_snapshot())
 
     def get_job(self, job_id: str) -> Optional[Dict[str, Any]]:
-        job = self._jobs.get(job_id)
-        return job.to_snapshot() if job else None
+        return self._hub.get(job_id)
 
     async def wait_job(self, job_id: str) -> None:
-        job = self._jobs.get(job_id)
-        if job and job.task:
-            await job.task
+        await self._hub.wait(job_id)
 
     async def cancel_job(self, job_id: str) -> Optional[Dict[str, Any]]:
-        job = self._jobs.get(job_id)
-        if not job:
-            return None
-        job.cancel_event.set()
-        self._broadcast(job)
-        return job.to_snapshot()
+        return self._hub.cancel(job_id)
 
     async def subscribe(self, job_id: str) -> AsyncIterator[Dict[str, Any]]:
-        job = self._jobs.get(job_id)
-        if not job:
-            return
-        q: asyncio.Queue = asyncio.Queue(maxsize=64)
-        job.subscribers.append(q)
-        try:
-            # Push initial snapshot immediately
-            snap = job.to_snapshot()
+        async for snap in self._hub.subscribe(job_id):
             yield snap
-            if snap["status"] in ("done", "partial", "failed", "cancelled"):
-                return
-            while True:
-                try:
-                    event = await asyncio.wait_for(q.get(), timeout=15.0)
-                    yield event
-                    if event["status"] in ("done", "partial", "failed", "cancelled"):
-                        return
-                except asyncio.TimeoutError:
-                    # Heartbeat snapshot to keep SSE alive
-                    cur = job.to_snapshot()
-                    yield cur
-                    if cur["status"] in ("done", "partial", "failed", "cancelled"):
-                        return
-        finally:
-            if q in job.subscribers:
-                job.subscribers.remove(q)
 
     def prepare_download(self, job_id: str) -> Tuple[Path, str, str]:
-        job = self._jobs.get(job_id)
+        job = self._job_meta.get(job_id)
         if not job:
             raise KeyError("找不到指定的轉檔任務")
         if job.output_mode != "download":
@@ -381,13 +325,9 @@ class ConvertJobManager:
         if job.status in ("queued", "running"):
             raise ValueError("轉檔仍在進行中，請稍候")
 
-        outputs: List[Path] = []
-        for item in job.files:
-            if item.status == "done":
-                for p in item.output_files:
-                    if p.is_file():
-                        outputs.append(p)
-
+        outputs = [
+            p for item in job.files if item.status == "done" for p in item.output_files if p.is_file()
+        ]
         if not outputs:
             raise ValueError("沒有可下載的成功轉檔檔案")
 
@@ -397,42 +337,26 @@ class ConvertJobManager:
             return single, single.name, mime or "application/octet-stream"
 
         zip_path = job.job_dir / f"converted_{job.job_id}.zip"
-        if not zip_path.is_file():
-            with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_STORED) as zf:
-                seen_names: set[str] = set()
-                for p in outputs:
-                    arcname = p.name
-                    idx = 1
-                    while arcname in seen_names:
-                        arcname = f"{p.stem}_{idx}{p.suffix}"
-                        idx += 1
-                    seen_names.add(arcname)
-                    zf.write(p, arcname=arcname)
+        with self._zip_lock:
+            if not zip_path.is_file():
+                tmp_zip = job.job_dir / f".converted_{job.job_id}_{uuid.uuid4().hex}.tmp"
+                try:
+                    with zipfile.ZipFile(tmp_zip, "w", zipfile.ZIP_STORED) as zf:
+                        seen_names: set[str] = set()
+                        for p in outputs:
+                            arcname = p.name
+                            idx = 1
+                            while arcname in seen_names:
+                                arcname = f"{p.stem}_{idx}{p.suffix}"
+                                idx += 1
+                            seen_names.add(arcname)
+                            zf.write(p, arcname=arcname)
+                    os.replace(tmp_zip, zip_path)
+                except Exception:
+                    tmp_zip.unlink(missing_ok=True)
+                    raise
 
         return zip_path, f"轉檔結果_{job.target_ext}.zip", "application/zip"
 
-    def cleanup_job(self, job_id: str) -> None:
-        job = self._jobs.get(job_id)
-        if job and job.job_dir.exists():
-            shutil.rmtree(job.job_dir, ignore_errors=True)
-
     async def shutdown(self) -> None:
-        """Cancel all running jobs, wait briefly for cleanup, and remove temp job dirs."""
-        tasks: List[asyncio.Task] = []
-        for job in list(self._jobs.values()):
-            job.cancel_event.set()
-            if job.task is not None and not job.task.done():
-                tasks.append(job.task)
-        if tasks:
-            try:
-                await asyncio.wait_for(
-                    asyncio.gather(*tasks, return_exceptions=True),
-                    timeout=5.0,
-                )
-            except asyncio.TimeoutError:
-                for t in tasks:
-                    if not t.done():
-                        t.cancel()
-        for jid in list(self._jobs.keys()):
-            self.cleanup_job(jid)
-        self._jobs.clear()
+        await self._hub.shutdown()
