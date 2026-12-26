@@ -148,7 +148,10 @@ def create_app(
                 await _drain_small_body(request)
                 return JSONResponse({"detail": "禁止跨站請求"}, status_code=403)
 
-        return await call_next(request)
+        response = await call_next(request)
+        if request.url.path.startswith("/static/"):
+            response.headers["Cache-Control"] = "no-cache"
+        return response
 
     @application.get("/api/health")
     async def health():

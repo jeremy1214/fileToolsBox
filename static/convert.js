@@ -1,12 +1,25 @@
 (() => {
   "use strict";
 
-  const { $, $$, formatBytes, escapeHtml, showToast, readErrorDetail, setupDropzone } = window.FileTools;
+  const {
+    $,
+    $$,
+    formatBytes,
+    escapeHtml,
+    showToast,
+    readErrorDetail,
+    setupDropzone,
+    setButtonLoading,
+    subscribeJobStream,
+    bindFolderControl,
+  } = window.FileTools;
 
   const QUICK_PRIORITY = [
     "mp4", "mkv", "webm", "gif", "mp3", "wav", "m4a",
     "jpg", "png", "webp", "pdf", "docx", "xlsx", "pptx", "txt", "zip",
   ];
+
+  const STORAGE_DIR_KEY = "filetools-output-dir";
 
   const state = {
     installed: false,
@@ -17,9 +30,10 @@
     formatSeq: 0,
     selectedTarget: "",
     activeJobId: null,
+    downloadJobId: null,
     activeOutputDir: null,
-    eventSource: null,
-    pollTimer: null,
+    isRunning: false,
+    stream: null,
   };
 
   function getExt(filename) {
@@ -27,6 +41,15 @@
     if (idx <= 0 || idx === filename.length - 1) return "";
     return filename.slice(idx + 1).toLowerCase();
   }
+
+  const folderCtrl = bindFolderControl({
+    inputEl: $("#convertOutputDir"),
+    pickBtn: $("#convertPickFolderBtn"),
+    openBtn: $("#convertOpenFolderBtn"),
+    storageKey: STORAGE_DIR_KEY,
+    dialogTitle: "選擇轉檔輸出資料夾",
+    getOpenPath: () => state.activeOutputDir || $("#convertOutputDir").value,
+  });
 
   // ===================== Filee Status & Install =====================
   async function checkFileeStatus() {
@@ -36,11 +59,7 @@
       const resp = await fetch("/api/filee/status");
       const data = await resp.json();
       state.installed = Boolean(data.installed);
-
-      const savedDir = localStorage.getItem("filetools-output-dir");
-      if (!$("#convertOutputDir").value) {
-        $("#convertOutputDir").value = savedDir || data.default_output_dir || "";
-      }
+      folderCtrl.setDefaultDir(data.default_output_dir);
 
       if (state.installed) {
         const ver = data.version ? ` ${data.version}` : "";
@@ -61,23 +80,17 @@
 
   async function installFileePortable() {
     const btn = $("#fileeInstallBtn");
-    const label = btn.querySelector(".btn-label");
-    const orig = label.textContent;
-    btn.disabled = true;
-    label.textContent = "⏳ 正在下載並安裝 Filee...";
+    setButtonLoading(btn, true, "正在下載並安裝 Filee...");
     try {
       const resp = await fetch("/api/filee/install", { method: "POST" });
       if (!resp.ok) throw new Error(await readErrorDetail(resp));
       showToast("Filee Portable 版安裝完成！", "success");
       await checkFileeStatus();
-      if (state.files.length > 0) {
-        await refreshAvailableFormats();
-      }
+      if (state.files.length > 0) await refreshAvailableFormats();
     } catch (err) {
       showToast(`安裝失敗：${err.message}`, "error", 6000);
     } finally {
-      btn.disabled = false;
-      label.textContent = orig;
+      setButtonLoading(btn, false);
     }
   }
 
@@ -176,7 +189,6 @@
       ? state.commonTargets.filter((t) => t.ext.includes(q))
       : state.commonTargets;
 
-    // Quick chips: prioritize common formats, up to 10 chips
     const sortedForChips = [...state.commonTargets].sort((a, b) => {
       const ia = QUICK_PRIORITY.indexOf(a.ext);
       const ib = QUICK_PRIORITY.indexOf(b.ext);
@@ -259,65 +271,24 @@
 
   function updateRunButtonState() {
     const btn = $("#convertRunBtn");
-    const busy = Boolean(state.activeJobId && !$("#convertCancelBtn").classList.contains("hidden"));
-    btn.disabled = !state.installed || state.files.length === 0 || !state.selectedTarget || busy;
+    btn.disabled = !state.installed || state.files.length === 0 || !state.selectedTarget || state.isRunning;
   }
 
-  // ===================== Output Mode & Folder Picker =====================
+  // ===================== Output Mode =====================
   function getSelectedOutputMode() {
     const checked = document.querySelector('input[name="convertOutputMode"]:checked');
     return checked ? checked.value : "download";
   }
 
   function syncOutputModeUI() {
-    const isLocal = getSelectedOutputMode() === "local_folder";
-    $("#convertFolderGroup").classList.toggle("hidden", !isLocal);
-  }
-
-  async function pickFolder() {
-    const btn = $("#convertPickFolderBtn");
-    btn.disabled = true;
-    try {
-      const resp = await fetch("/api/pick-folder", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ initial_dir: $("#convertOutputDir").value }),
-      });
-      if (!resp.ok) throw new Error(await readErrorDetail(resp));
-      const data = await resp.json();
-      if (data.path) {
-        $("#convertOutputDir").value = data.path;
-        localStorage.setItem("filetools-output-dir", data.path);
-      }
-    } catch (err) {
-      showToast(`無法開啟資料夾視窗：${err.message}`, "error");
-    } finally {
-      btn.disabled = false;
-    }
-  }
-
-  async function openOutputFolder(pathStr) {
-    try {
-      const resp = await fetch("/api/open-folder", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ path: pathStr }),
-      });
-      if (!resp.ok) throw new Error(await readErrorDetail(resp));
-    } catch (err) {
-      showToast(`開啟資料夾失敗：${err.message}`, "error");
-    }
+    $("#convertFolderGroup").classList.toggle("hidden", getSelectedOutputMode() !== "local_folder");
   }
 
   // ===================== Job Execution & SSE Progress =====================
-  function stopJobStreams() {
-    if (state.eventSource) {
-      state.eventSource.close();
-      state.eventSource = null;
-    }
-    if (state.pollTimer) {
-      clearInterval(state.pollTimer);
-      state.pollTimer = null;
+  function stopStream() {
+    if (state.stream) {
+      state.stream.close();
+      state.stream = null;
     }
   }
 
@@ -338,7 +309,7 @@
     $("#convertJobMessage").textContent = snap.message || "";
 
     const isRunning = snap.status === "queued" || snap.status === "running";
-    const isFinished = !isRunning;
+    state.isRunning = isRunning;
 
     const titleMap = {
       queued: "排隊中...",
@@ -351,8 +322,8 @@
     $("#convertJobTitle").textContent = titleMap[snap.status] || snap.status;
 
     $("#convertCancelBtn").classList.toggle("hidden", !isRunning);
-    const canDownload = isFinished && snap.output_mode === "download" && snap.succeeded_count > 0;
-    const canOpenFolder = isFinished && snap.output_mode === "local_folder" && snap.succeeded_count > 0 && snap.output_dir;
+    const canDownload = !isRunning && snap.output_mode === "download" && snap.succeeded_count > 0;
+    const canOpenFolder = !isRunning && snap.output_mode === "local_folder" && snap.succeeded_count > 0 && snap.output_dir;
     $("#convertDownloadBtn").classList.toggle("hidden", !canDownload);
     $("#convertOpenFolderBtn").classList.toggle("hidden", !canOpenFolder);
     if (snap.output_dir) state.activeOutputDir = snap.output_dir;
@@ -370,48 +341,11 @@
       listEl.appendChild(row);
     });
 
-    if (isFinished) {
-      stopJobStreams();
+    if (!isRunning) {
+      stopStream();
+      state.activeJobId = null;
       updateRunButtonState();
     }
-  }
-
-  function subscribeJob(jobId) {
-    stopJobStreams();
-    const es = new EventSource(`/api/convert/jobs/${encodeURIComponent(jobId)}/events`);
-    state.eventSource = es;
-
-    es.onmessage = (evt) => {
-      try {
-        const snap = JSON.parse(evt.data);
-        renderJobSnapshot(snap);
-      } catch {
-        // ignore malformed chunk
-      }
-    };
-
-    es.onerror = () => {
-      // Fallback to polling if SSE drops
-      if (state.eventSource) {
-        state.eventSource.close();
-        state.eventSource = null;
-      }
-      if (!state.pollTimer) {
-        state.pollTimer = setInterval(async () => {
-          try {
-            const resp = await fetch(`/api/convert/jobs/${encodeURIComponent(jobId)}`);
-            if (!resp.ok) {
-              stopJobStreams();
-              return;
-            }
-            const snap = await resp.json();
-            renderJobSnapshot(snap);
-          } catch {
-            stopJobStreams();
-          }
-        }, 1000);
-      }
-    };
   }
 
   async function startConvert() {
@@ -424,36 +358,37 @@
         showToast("請輸入或選擇本機輸出資料夾", "error");
         return;
       }
-      localStorage.setItem("filetools-output-dir", outputDir);
+      localStorage.setItem(STORAGE_DIR_KEY, outputDir);
     }
 
     const fd = new FormData();
     state.files.forEach((f) => fd.append("files", f, f.name));
     fd.append("target_ext", state.selectedTarget);
     fd.append("output_mode", outputMode);
-    if (outputMode === "local_folder") {
-      fd.append("output_dir", outputDir);
-    }
+    if (outputMode === "local_folder") fd.append("output_dir", outputDir);
     const quality = $("#convertQuality").value;
     if (quality) fd.append("quality", quality);
 
     const runBtn = $("#convertRunBtn");
-    const label = runBtn.querySelector(".btn-label");
-    runBtn.disabled = true;
-    label.textContent = "⏳ 上傳並建立任務中...";
+    setButtonLoading(runBtn, true, "上傳並建立任務中...");
 
     try {
       const resp = await fetch("/api/convert/jobs", { method: "POST", body: fd });
       if (!resp.ok) throw new Error(await readErrorDetail(resp));
       const snap = await resp.json();
       state.activeJobId = snap.job_id;
+      state.downloadJobId = snap.job_id;
+      state.isRunning = true;
       renderJobSnapshot(snap);
-      subscribeJob(snap.job_id);
+      stopStream();
+      state.stream = subscribeJobStream("/api/convert/jobs", snap.job_id, {
+        onSnapshot: renderJobSnapshot,
+      });
     } catch (err) {
+      state.isRunning = false;
       showToast(`啟動轉檔失敗：${err.message}`, "error", 6000);
-      updateRunButtonState();
     } finally {
-      label.textContent = "開始轉檔";
+      setButtonLoading(runBtn, false);
       updateRunButtonState();
     }
   }
@@ -466,18 +401,17 @@
     refreshAvailableFormats();
   }
 
-  const dropzone = $("#convertDropzone");
-  const fileInput = $("#convertInput");
-  setupDropzone(dropzone, fileInput, addFiles);
+  setupDropzone($("#convertDropzone"), $("#convertInput"), addFiles);
 
-  $("#convertAddMoreBtn")?.addEventListener("click", () => fileInput.click());
+  $("#convertAddMoreBtn")?.addEventListener("click", () => $("#convertInput").click());
   $("#convertClearBtn")?.addEventListener("click", () => {
-    const cancelBtn = $("#convertCancelBtn");
-    if (state.activeJobId && cancelBtn && !cancelBtn.classList.contains("hidden")) {
+    if (state.activeJobId && state.isRunning) {
       fetch(`/api/convert/jobs/${encodeURIComponent(state.activeJobId)}/cancel`, { method: "POST" }).catch(() => {});
     }
-    stopJobStreams();
+    stopStream();
     state.activeJobId = null;
+    state.downloadJobId = null;
+    state.isRunning = false;
     state.files = [];
     state.commonTargets = [];
     state.perExtension = {};
@@ -494,7 +428,6 @@
     renderFormatControls($("#convertFormatSearch").value);
   });
   $$('input[name="convertOutputMode"]').forEach((r) => r.addEventListener("change", syncOutputModeUI));
-  $("#convertPickFolderBtn")?.addEventListener("click", pickFolder);
   $("#convertRunBtn")?.addEventListener("click", startConvert);
   $("#fileeInstallBtn")?.addEventListener("click", installFileePortable);
   $("#fileeRecheckBtn")?.addEventListener("click", async () => {
@@ -508,12 +441,8 @@
   });
 
   $("#convertDownloadBtn")?.addEventListener("click", () => {
-    if (!state.activeJobId) return;
-    window.location.href = `/api/convert/jobs/${encodeURIComponent(state.activeJobId)}/download`;
-  });
-
-  $("#convertOpenFolderBtn")?.addEventListener("click", () => {
-    if (state.activeOutputDir) openOutputFolder(state.activeOutputDir);
+    if (!state.downloadJobId) return;
+    window.location.href = `/api/convert/jobs/${encodeURIComponent(state.downloadJobId)}/download`;
   });
 
   syncOutputModeUI();

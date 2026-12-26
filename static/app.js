@@ -2,7 +2,17 @@
   "use strict";
 
   // ===================== Utilities =====================
-  const { $, $$, formatBytes, escapeHtml, showToast, readErrorDetail, setupDropzone } = window.FileTools;
+  const {
+    $,
+    $$,
+    formatBytes,
+    escapeHtml,
+    showToast,
+    readErrorDetail,
+    setupDropzone,
+    setButtonLoading,
+    attachDragReorder,
+  } = window.FileTools;
 
   function extractFilename(resp, fallback) {
     const cd = resp.headers.get("Content-Disposition") || "";
@@ -28,23 +38,6 @@
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 10000);
-  }
-
-  function setLoading(btn, loading, loadingText = "處理中...") {
-    const label = btn.querySelector(".btn-label");
-    if (loading) {
-      btn.dataset.origText = label ? label.textContent : btn.textContent;
-      btn.disabled = true;
-      if (label) label.textContent = `⏳ ${loadingText}`;
-      else btn.textContent = `⏳ ${loadingText}`;
-    } else {
-      btn.disabled = false;
-      const orig = btn.dataset.origText;
-      if (orig) {
-        if (label) label.textContent = orig;
-        else btn.textContent = orig;
-      }
-    }
   }
 
   function renderSummaryCard(el, info) {
@@ -149,32 +142,7 @@
         </div>
       `;
 
-      card.addEventListener("dragstart", () => {
-        mergeState.dragIdx = idx;
-        card.classList.add("dragging");
-      });
-      card.addEventListener("dragend", () => {
-        mergeState.dragIdx = null;
-        card.classList.remove("dragging");
-        $$(".merge-item.drag-over").forEach((el) => el.classList.remove("drag-over"));
-      });
-      card.addEventListener("dragover", (e) => {
-        e.preventDefault();
-        if (mergeState.dragIdx !== null && mergeState.dragIdx !== idx) {
-          card.classList.add("drag-over");
-        }
-      });
-      card.addEventListener("dragleave", () => card.classList.remove("drag-over"));
-      card.addEventListener("drop", (e) => {
-        e.preventDefault();
-        card.classList.remove("drag-over");
-        if (mergeState.dragIdx !== null && mergeState.dragIdx !== idx) {
-          const [moved] = mergeState.items.splice(mergeState.dragIdx, 1);
-          mergeState.items.splice(idx, 0, moved);
-          mergeState.dragIdx = null;
-          renderMergeList();
-        }
-      });
+      attachDragReorder(card, idx, mergeState, ".merge-item", renderMergeList);
 
       card.querySelector('[data-act="up"]').addEventListener("click", () => {
         if (idx > 0) {
@@ -236,7 +204,7 @@
       return;
     }
     const btn = $("#mergeRunBtn");
-    setLoading(btn, true, "正在合併...");
+    setButtonLoading(btn, true, "正在合併...");
     try {
       const fd = new FormData();
       mergeState.items.forEach((it) => fd.append("files", it.file));
@@ -251,7 +219,7 @@
     } catch (err) {
       showToast(err.message, "error");
     } finally {
-      setLoading(btn, false);
+      setButtonLoading(btn, false);
     }
   });
 
@@ -381,6 +349,7 @@
     splitState.file = null;
     splitState.info = null;
     splitState.selected.clear();
+    splitState.lastClicked = null;
     $("#splitDropzone").classList.remove("hidden");
     $("#splitWorkspace").classList.add("hidden");
     $("#splitClearBtn").classList.add("hidden");
@@ -427,7 +396,7 @@
       return;
     }
     const btn = $("#splitRunBtn");
-    setLoading(btn, true, "正在拆分...");
+    setButtonLoading(btn, true, "正在拆分...");
     try {
       const fd = new FormData();
       fd.append("file", splitState.file);
@@ -444,7 +413,7 @@
     } catch (err) {
       showToast(err.message, "error");
     } finally {
-      setLoading(btn, false);
+      setButtonLoading(btn, false);
     }
   });
 
@@ -515,7 +484,7 @@
       return;
     }
     const btn = $("#unlockRunBtn");
-    setLoading(btn, true, "正在解密...");
+    setButtonLoading(btn, true, "正在解密...");
     try {
       const fd = new FormData();
       fd.append("file", unlockState.file);
@@ -529,7 +498,7 @@
     } catch (err) {
       showToast(err.message, "error");
     } finally {
-      setLoading(btn, false);
+      setButtonLoading(btn, false);
     }
   });
 
@@ -575,7 +544,7 @@
     if (!compressState.file) return;
     const level = document.querySelector('input[name="compressLevel"]:checked').value;
     const btn = $("#compressRunBtn");
-    setLoading(btn, true, "正在壓縮...");
+    setButtonLoading(btn, true, "正在壓縮...");
     try {
       const fd = new FormData();
       fd.append("file", compressState.file);
@@ -607,7 +576,7 @@
     } catch (err) {
       showToast(err.message, "error");
     } finally {
-      setLoading(btn, false);
+      setButtonLoading(btn, false);
     }
   });
 
@@ -650,32 +619,7 @@
         </div>
       `;
 
-      card.addEventListener("dragstart", () => {
-        imagesState.dragIdx = idx;
-        card.classList.add("dragging");
-      });
-      card.addEventListener("dragend", () => {
-        imagesState.dragIdx = null;
-        card.classList.remove("dragging");
-        $$(".img-card.drag-over").forEach((el) => el.classList.remove("drag-over"));
-      });
-      card.addEventListener("dragover", (e) => {
-        e.preventDefault();
-        if (imagesState.dragIdx !== null && imagesState.dragIdx !== idx) {
-          card.classList.add("drag-over");
-        }
-      });
-      card.addEventListener("dragleave", () => card.classList.remove("drag-over"));
-      card.addEventListener("drop", (e) => {
-        e.preventDefault();
-        card.classList.remove("drag-over");
-        if (imagesState.dragIdx !== null && imagesState.dragIdx !== idx) {
-          const [moved] = imagesState.items.splice(imagesState.dragIdx, 1);
-          imagesState.items.splice(idx, 0, moved);
-          imagesState.dragIdx = null;
-          renderImagesGrid();
-        }
-      });
+      attachDragReorder(card, idx, imagesState, ".img-card", renderImagesGrid);
 
       card.querySelector('[data-act="rotate"]').addEventListener("click", () => {
         item.rotation = (item.rotation + 90) % 360;
@@ -739,7 +683,7 @@
       return;
     }
     const btn = $("#imagesRunBtn");
-    setLoading(btn, true, "正在轉換...");
+    setButtonLoading(btn, true, "正在轉換...");
     try {
       const fd = new FormData();
       imagesState.items.forEach((it) => fd.append("files", it.file));
@@ -759,7 +703,7 @@
     } catch (err) {
       showToast(err.message, "error");
     } finally {
-      setLoading(btn, false);
+      setButtonLoading(btn, false);
     }
   });
 })();

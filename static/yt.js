@@ -1,21 +1,37 @@
 (() => {
   "use strict";
 
-  const { $, escapeHtml, showToast, readErrorDetail } = window.FileTools;
+  const {
+    $,
+    escapeHtml,
+    showToast,
+    readErrorDetail,
+    setButtonLoading,
+    subscribeJobStream,
+    bindFolderControl,
+  } = window.FileTools;
+
   const STORAGE_DIR_KEY = "filetools-yt-output-dir";
 
   const state = {
     available: false,
     activeJobId: null,
     activeOutputDir: null,
-    eventSource: null,
-    pollTimer: null,
+    stream: null,
   };
+
+  const folderCtrl = bindFolderControl({
+    inputEl: $("#ytOutputDir"),
+    pickBtn: $("#ytPickFolderBtn"),
+    openBtn: $("#ytOpenFolderBtn"),
+    storageKey: STORAGE_DIR_KEY,
+    dialogTitle: "選擇 YouTube 下載資料夾",
+    getOpenPath: () => state.activeOutputDir || $("#ytOutputDir").value,
+  });
 
   function updateRunButtonState() {
     const url = ($("#ytUrlInput").value || "").trim();
-    const running = Boolean(state.activeJobId);
-    $("#ytRunBtn").disabled = !state.available || !url || running;
+    $("#ytRunBtn").disabled = !state.available || !url || Boolean(state.activeJobId);
   }
 
   async function checkYtStatus() {
@@ -26,12 +42,7 @@
       const resp = await fetch("/api/yt/status");
       const data = await resp.json();
       state.available = Boolean(data.available);
-
-      const savedDir = localStorage.getItem(STORAGE_DIR_KEY);
-      if (!$("#ytOutputDir").value) {
-        $("#ytOutputDir").value = savedDir || data.default_output_dir || "";
-      }
-
+      folderCtrl.setDefaultDir(data.default_output_dir);
       cookieHint.classList.toggle("hidden", !data.has_cookie);
 
       if (state.available) {
@@ -53,13 +64,9 @@
   }
 
   function closeStream() {
-    if (state.eventSource) {
-      state.eventSource.close();
-      state.eventSource = null;
-    }
-    if (state.pollTimer) {
-      clearInterval(state.pollTimer);
-      state.pollTimer = null;
+    if (state.stream) {
+      state.stream.close();
+      state.stream = null;
     }
   }
 
@@ -96,16 +103,14 @@
 
     const listEl = $("#ytOutputList");
     const names = snap.output_names || [];
-    if (names.length > 0) {
-      listEl.innerHTML = names
-        .map(
-          (name) =>
-            `<div class="job-file-row"><span class="job-file-name" title="${escapeHtml(name)}">${escapeHtml(name)}</span><span class="job-status done">已完成</span></div>`
-        )
-        .join("");
-    } else {
-      listEl.innerHTML = "";
-    }
+    listEl.innerHTML = names.length > 0
+      ? names
+          .map(
+            (name) =>
+              `<div class="job-file-row"><span class="job-file-name" title="${escapeHtml(name)}">${escapeHtml(name)}</span><span class="job-status-tag done">已完成</span></div>`
+          )
+          .join("")
+      : "";
 
     if (!isRunning && state.activeJobId === snap.job_id) {
       closeStream();
@@ -118,43 +123,6 @@
       } else if (snap.status === "cancelled") {
         showToast("已取消下載", "warning");
       }
-    }
-  }
-
-  function startPolling(jobId) {
-    if (state.pollTimer) return;
-    state.pollTimer = setInterval(async () => {
-      try {
-        const resp = await fetch(`/api/yt/jobs/${jobId}`);
-        if (!resp.ok) return;
-        renderJobSnapshot(await resp.json());
-      } catch {
-        // ignore transient errors
-      }
-    }, 1500);
-  }
-
-  function subscribeJob(jobId) {
-    closeStream();
-    try {
-      const es = new EventSource(`/api/yt/jobs/${jobId}/events`);
-      state.eventSource = es;
-      es.onmessage = (evt) => {
-        try {
-          renderJobSnapshot(JSON.parse(evt.data));
-        } catch {
-          // ignore parse error
-        }
-      };
-      es.onerror = () => {
-        if (state.activeJobId === jobId) {
-          es.close();
-          state.eventSource = null;
-          startPolling(jobId);
-        }
-      };
-    } catch {
-      startPolling(jobId);
     }
   }
 
@@ -187,7 +155,10 @@
       state.activeJobId = snap.job_id;
       state.activeOutputDir = snap.output_dir;
       renderJobSnapshot(snap);
-      subscribeJob(snap.job_id);
+      closeStream();
+      state.stream = subscribeJobStream("/api/yt/jobs", snap.job_id, {
+        onSnapshot: renderJobSnapshot,
+      });
     } catch (err) {
       showToast(err.message, "error", 6000);
       updateRunButtonState();
@@ -197,52 +168,16 @@
   async function cancelDownload() {
     if (!state.activeJobId) return;
     try {
-      const resp = await fetch(`/api/yt/jobs/${state.activeJobId}/cancel`, { method: "POST" });
+      const resp = await fetch(`/api/yt/jobs/${encodeURIComponent(state.activeJobId)}/cancel`, { method: "POST" });
       if (resp.ok) renderJobSnapshot(await resp.json());
     } catch {
       showToast("取消請求失敗", "error");
     }
   }
 
-  async function pickFolder() {
-    try {
-      const resp = await fetch("/api/pick-folder", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ initial_dir: $("#ytOutputDir").value || null }),
-      });
-      if (!resp.ok) throw new Error(await readErrorDetail(resp));
-      const data = await resp.json();
-      if (data.path) {
-        $("#ytOutputDir").value = data.path;
-        localStorage.setItem(STORAGE_DIR_KEY, data.path);
-      }
-    } catch (err) {
-      showToast(`選擇資料夾失敗：${err.message}`, "error");
-    }
-  }
-
-  async function openFolder() {
-    const dir = state.activeOutputDir || $("#ytOutputDir").value;
-    if (!dir) return;
-    try {
-      const resp = await fetch("/api/open-folder", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ path: dir }),
-      });
-      if (!resp.ok) throw new Error(await readErrorDetail(resp));
-    } catch (err) {
-      showToast(`開啟資料夾失敗：${err.message}`, "error");
-    }
-  }
-
   async function updateYtDlp() {
     const btn = $("#ytUpdateBtn");
-    const label = btn.querySelector(".btn-label");
-    const orig = label.textContent;
-    btn.disabled = true;
-    label.textContent = "⏳ 更新中...";
+    setButtonLoading(btn, true, "更新中...");
     try {
       const resp = await fetch("/api/yt/update", { method: "POST" });
       if (!resp.ok) throw new Error(await readErrorDetail(resp));
@@ -252,8 +187,7 @@
     } catch (err) {
       showToast(err.message, "error", 6000);
     } finally {
-      btn.disabled = false;
-      label.textContent = orig;
+      setButtonLoading(btn, false);
     }
   }
 
@@ -270,15 +204,8 @@
     if (e.key === "Enter" && !$("#ytRunBtn").disabled) startDownload();
   });
 
-  $("#ytOutputDir").addEventListener("change", () => {
-    const val = ($("#ytOutputDir").value || "").trim();
-    if (val) localStorage.setItem(STORAGE_DIR_KEY, val);
-  });
-
-  $("#ytPickFolderBtn").addEventListener("click", pickFolder);
   $("#ytRunBtn").addEventListener("click", startDownload);
   $("#ytCancelBtn").addEventListener("click", cancelDownload);
-  $("#ytOpenFolderBtn").addEventListener("click", openFolder);
   $("#ytUpdateBtn").addEventListener("click", updateYtDlp);
   $("#ytRecheckBtn").addEventListener("click", checkYtStatus);
 

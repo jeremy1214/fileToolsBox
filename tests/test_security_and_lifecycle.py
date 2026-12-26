@@ -66,6 +66,11 @@ class TestLocalOriginMiddleware(unittest.TestCase):
         )
         self.assertEqual(status, 400)
 
+    def test_static_assets_return_no_cache_header(self):
+        status, headers, _ = self.srv.raw_request("GET", "/static/utils.js")
+        self.assertEqual(status, 200)
+        self.assertIn("no-cache", headers.get("cache-control", "").lower())
+
 
 class TestConvertJobShutdown(unittest.IsolatedAsyncioTestCase):
     async def test_shutdown_cancels_running_jobs_and_cleans_dirs(self):
