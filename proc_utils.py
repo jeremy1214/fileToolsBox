@@ -76,23 +76,30 @@ async def stream_process_lines(
         asyncio.create_task(_read_stream(proc.stderr, True)),
     ]
 
-    async def _watch_cancel() -> None:
-        assert cancel_event is not None
-        await cancel_event.wait()
+    async def _terminate_proc() -> None:
         if proc.returncode is None:
             await asyncio.to_thread(kill_process_tree, proc.pid)
             try:
                 proc.kill()
-            except ProcessLookupError:
+            except OSError:
                 pass
         for rt in reader_tasks:
             if not rt.done():
                 rt.cancel()
 
+    async def _watch_cancel() -> None:
+        assert cancel_event is not None
+        await cancel_event.wait()
+        await _terminate_proc()
+
     watcher = asyncio.create_task(_watch_cancel()) if cancel_event is not None else None
     try:
         await asyncio.gather(*reader_tasks, return_exceptions=True)
         returncode = await proc.wait()
+    except asyncio.CancelledError:
+        await _terminate_proc()
+        await asyncio.gather(*reader_tasks, return_exceptions=True)
+        raise
     finally:
         if watcher and not watcher.done():
             watcher.cancel()

@@ -71,6 +71,10 @@ class TestLocalOriginMiddleware(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn("no-cache", headers.get("cache-control", "").lower())
 
+        idx_status, idx_headers, _ = self.srv.raw_request("GET", "/")
+        self.assertEqual(idx_status, 200)
+        self.assertIn("no-cache", idx_headers.get("cache-control", "").lower())
+
 
 class TestConvertJobShutdown(unittest.IsolatedAsyncioTestCase):
     async def test_shutdown_cancels_running_jobs_and_cleans_dirs(self):

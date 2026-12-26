@@ -149,7 +149,7 @@ def create_app(
                 return JSONResponse({"detail": "禁止跨站請求"}, status_code=403)
 
         response = await call_next(request)
-        if request.url.path.startswith("/static/"):
+        if request.url.path == "/" or request.url.path.startswith("/static/"):
             response.headers["Cache-Control"] = "no-cache"
         return response
 

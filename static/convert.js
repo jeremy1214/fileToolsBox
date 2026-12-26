@@ -383,6 +383,16 @@
       stopStream();
       state.stream = subscribeJobStream("/api/convert/jobs", snap.job_id, {
         onSnapshot: renderJobSnapshot,
+        onError: (err) => {
+          stopStream();
+          state.activeJobId = null;
+          state.isRunning = false;
+          $("#convertCancelBtn").classList.add("hidden");
+          $("#convertJobTitle").textContent = "❌ 無法追蹤任務狀態";
+          $("#convertJobMessage").textContent = err.message;
+          updateRunButtonState();
+          showToast(err.message, "error", 6000);
+        },
       });
     } catch (err) {
       state.isRunning = false;

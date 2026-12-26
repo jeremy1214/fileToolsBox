@@ -63,6 +63,18 @@ class TestYtService(unittest.TestCase):
             self.assertEqual(st_ok.version, "2026.12.20")
             self.assertTrue(st_ok.ffmpeg_available)
 
+            svc_ws = YtService(
+                base,
+                sync_runner=lambda cmd, timeout=30.0: subprocess.CompletedProcess(cmd, 0, stdout="   \n\n", stderr=""),
+                ffmpeg_resolver=lambda: str(ffmpeg_file),
+            )
+            st_ws = svc_ws.get_status()
+            self.assertFalse(st_ws.available)
+            self.assertIsNone(st_ws.version)
+            up_ws = svc_ws.update_ytdlp()
+            self.assertTrue(up_ws["ok"])
+            self.assertIsNone(up_ws["version"])
+
             svc_missing = YtService(
                 base,
                 sync_runner=lambda cmd, timeout=30.0: subprocess.CompletedProcess(cmd, 1, stdout="", stderr="No module named yt_dlp"),
@@ -113,15 +125,18 @@ class TestYtServiceAsync(unittest.IsolatedAsyncioTestCase):
 
             stdout_lines = [
                 b"FILETOOLS_PROG|downloading|500|1000|NA|2097152|12|First Video\n",
-                b"FILETOOLS_PP|started|First Video\n",
                 f"FILETOOLS_FILE|{f1}\n".encode("utf-8"),
                 b"FILETOOLS_PROG|downloading|1000|1000|NA|NA|NA|Second Video\n",
-                b"FILETOOLS_PP|finished|Second Video\n",
                 f"FILETOOLS_FILE|{f2}\n".encode("utf-8"),
+            ]
+            # Real yt-dlp writes postprocess templates to stderr when --print enables quiet mode.
+            stderr_lines = [
+                b"FILETOOLS_PP|started|First Video\n",
+                b"FILETOOLS_PP|finished|Second Video\n",
             ]
 
             async def _factory(*cmd, **kwargs):
-                return _FakeAsyncProcess(stdout_lines=stdout_lines, returncode=0)
+                return _FakeAsyncProcess(stdout_lines=stdout_lines, stderr_lines=stderr_lines, returncode=0)
 
             svc = YtService(
                 base,

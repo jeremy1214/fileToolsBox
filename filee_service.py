@@ -213,13 +213,13 @@ class FileeService:
 
                 preserved_data: Optional[Path] = None
                 existing_data = self.bin_dir / "data"
-                if existing_data.is_dir():
-                    preserved_data = self.base_dir / "bin" / "filee_data_backup"
-                    if preserved_data.exists():
-                        shutil.rmtree(preserved_data, ignore_errors=True)
-                    shutil.move(str(existing_data), str(preserved_data))
-
                 try:
+                    if existing_data.is_dir():
+                        preserved_data = self.base_dir / "bin" / "filee_data_backup"
+                        if preserved_data.exists():
+                            shutil.rmtree(preserved_data, ignore_errors=True)
+                        shutil.move(str(existing_data), str(preserved_data))
+
                     if self.bin_dir.exists():
                         shutil.rmtree(self.bin_dir)
                     self.bin_dir.parent.mkdir(parents=True, exist_ok=True)
@@ -230,15 +230,16 @@ class FileeService:
                             shutil.move(str(preserved_data), str(target_data))
                 except OSError as exc:
                     shutil.rmtree(staging_dir, ignore_errors=True)
-                    # Roll back preserved engines if replacing bin/filee failed (e.g. locked .exe).
-                    if preserved_data and preserved_data.is_dir() and self.bin_dir.is_dir():
-                        target_data = self.bin_dir / "data"
-                        if not target_data.exists():
+                    backup_note = ""
+                    if preserved_data and preserved_data.is_dir():
+                        if self.bin_dir.is_dir() and not (self.bin_dir / "data").exists():
                             try:
-                                shutil.move(str(preserved_data), str(target_data))
+                                shutil.move(str(preserved_data), str(self.bin_dir / "data"))
                             except OSError:
-                                pass
-                    raise RuntimeError(f"無法更新 Filee 目錄（可能有轉檔正在執行中）：{exc}") from exc
+                                backup_note = f"（原有引擎備份保留於 {preserved_data}）"
+                        else:
+                            backup_note = f"（原有引擎備份保留於 {preserved_data}）"
+                    raise RuntimeError(f"無法更新 Filee 目錄（可能有轉檔正在執行中）：{exc}{backup_note}") from exc
 
             self.clear_cache()
             status = self.get_status()

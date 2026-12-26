@@ -72,6 +72,11 @@ def _format_eta(eta: Optional[float]) -> Optional[str]:
     return f"{h}:{m:02d}:{s:02d}" if h else f"{m:02d}:{s:02d}"
 
 
+def _first_nonempty_line(text: Optional[str]) -> Optional[str]:
+    lines = (text or "").strip().splitlines()
+    return lines[0].strip() if lines else None
+
+
 class YtService:
     def __init__(
         self,
@@ -100,7 +105,7 @@ class YtService:
         try:
             # Query via subprocess so in-app pip upgrades take effect without restarting (ADR-0001).
             ver_res = self._sync_runner([sys.executable, "-m", "yt_dlp", "--version"], timeout=15)
-            version = (ver_res.stdout or "").strip().splitlines()[0].strip() if ver_res.stdout else None
+            version = _first_nonempty_line(ver_res.stdout)
             if ver_res.returncode != 0 or not version:
                 err = (ver_res.stderr or ver_res.stdout or "yt-dlp 無法執行").strip()
                 return YtStatus(available=False, has_cookie=cookie, error=f"尚未安裝 yt-dlp：{err}")
@@ -200,6 +205,22 @@ class YtService:
         stderr_lines: List[str] = []
 
         def _on_line(text: str, is_stderr: bool) -> None:
+            # yt-dlp emits postprocess templates on stderr when --print sets quiet=True; parse before stderr capture.
+            if text.startswith(_PP_PREFIX):
+                if on_progress is not None:
+                    parts = text[len(_PP_PREFIX):].split("|", 1)
+                    title = parts[1].strip() if len(parts) > 1 and parts[1].strip() != "NA" else None
+                    on_progress(
+                        {
+                            "status": "processing",
+                            "percent": 99,
+                            "speed": None,
+                            "eta": None,
+                            "filename": title,
+                        }
+                    )
+                return
+
             if is_stderr:
                 stderr_lines.append(text)
                 if len(stderr_lines) > 30:
@@ -244,19 +265,6 @@ class YtService:
                     )
                 return
 
-            if text.startswith(_PP_PREFIX) and on_progress is not None:
-                parts = text[len(_PP_PREFIX):].split("|", 1)
-                title = parts[1].strip() if len(parts) > 1 and parts[1].strip() != "NA" else None
-                on_progress(
-                    {
-                        "status": "processing",
-                        "percent": 99,
-                        "speed": None,
-                        "eta": None,
-                        "filename": title,
-                    }
-                )
-
         utf8_env = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
         try:
             returncode = await stream_process_lines(
@@ -286,7 +294,7 @@ class YtService:
                 raise RuntimeError(f"更新 yt-dlp 失敗：{detail or 'pip 回傳非零狀態碼'}")
 
             ver_res = self._sync_runner([sys.executable, "-m", "yt_dlp", "--version"], timeout=30)
-            new_ver = (ver_res.stdout or "").strip().splitlines()[0].strip() if ver_res.stdout else None
+            new_ver = _first_nonempty_line(ver_res.stdout)
             return {
                 "ok": True,
                 "version": new_ver,

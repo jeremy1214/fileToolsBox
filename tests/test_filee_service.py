@@ -219,6 +219,36 @@ class TestFileeService(unittest.TestCase):
             self.assertTrue((base / "bin" / "filee" / "data" / "ffmpeg.exe").is_file())
             self.assertFalse((base / "bin" / "filee_data_backup").exists())
 
+    def test_install_portable_wraps_locked_data_move_error_as_runtime_error(self):
+        release_json = json.dumps(
+            {
+                "assets": [
+                    {
+                        "name": "filee-win-portable.zip",
+                        "browser_download_url": "https://example.invalid/filee-win-portable.zip",
+                    }
+                ]
+            }
+        ).encode("utf-8")
+        good_zip = _make_zip_bytes({"filee-cli.exe": b"new-cli"})
+
+        def _opener(req, timeout=30):
+            url = req.full_url if hasattr(req, "full_url") else str(req)
+            return _FakeHttpResp(release_json if "releases/latest" in url else good_zip)
+
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            existing_data = base / "bin" / "filee" / "data"
+            existing_data.mkdir(parents=True)
+            (existing_data / "ffmpeg.exe").write_bytes(b"engine")
+
+            svc = FileeService(base, http_opener=_opener)
+            with patch("filee_service.shutil.move", side_effect=PermissionError("locked")):
+                with self.assertRaises(RuntimeError) as ctx:
+                    svc.install_portable()
+            self.assertIn("無法更新 Filee 目錄", str(ctx.exception))
+            self.assertTrue((existing_data / "ffmpeg.exe").is_file())
+
     def test_parse_progress_line_ignores_non_json_and_extracts_fraction_and_events(self):
         svc = FileeService(Path("."))
         self.assertIsNone(svc.parse_progress_line("not json output"))
@@ -280,6 +310,27 @@ class TestFileeServiceAsync(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(asyncio.CancelledError):
                     await svc.run_convert(inp, "mp4", out_dir, cancel_event=cancel_evt)
             self.assertTrue(proc.killed)
+
+    async def test_outer_task_cancellation_kills_child_process(self):
+        import proc_utils
+
+        proc = _FakeAsyncProcess(stdout_lines=[b"tick\n"] * 50, delay=0.1)
+
+        async def _factory(*cmd, **kwargs):
+            return proc
+
+        with patch("proc_utils.kill_process_tree") as mock_kill_tree:
+            task = asyncio.create_task(
+                proc_utils.stream_process_lines(
+                    ["fake-cmd"], on_line=lambda *_: None, process_factory=_factory
+                )
+            )
+            await asyncio.sleep(0.05)
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+            self.assertTrue(proc.killed)
+            mock_kill_tree.assert_called_once_with(proc.pid)
 
 
 if __name__ == "__main__":

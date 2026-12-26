@@ -158,6 +158,15 @@
       closeStream();
       state.stream = subscribeJobStream("/api/yt/jobs", snap.job_id, {
         onSnapshot: renderJobSnapshot,
+        onError: (err) => {
+          closeStream();
+          state.activeJobId = null;
+          $("#ytCancelBtn").classList.add("hidden");
+          $("#ytJobTitle").textContent = "❌ 無法追蹤下載狀態";
+          $("#ytJobMessage").textContent = err.message;
+          updateRunButtonState();
+          showToast(err.message, "error", 6000);
+        },
       });
     } catch (err) {
       showToast(err.message, "error", 6000);
