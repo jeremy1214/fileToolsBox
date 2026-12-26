@@ -17,6 +17,11 @@ CHUNK_SIZE = 1024 * 1024  # 1 MB streaming chunks
 _INVALID_WIN_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 
 
+def default_convert_output_dir() -> Path:
+    """Return the default Windows local output directory for converted files."""
+    return Path.home() / "Downloads" / "FileTools_Output"
+
+
 def sanitize_filename(name: str) -> str:
     """Strip directory traversal and Windows-illegal characters while keeping CJK & extension."""
     raw = (name or "").replace("\\", "/")

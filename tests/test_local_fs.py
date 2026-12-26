@@ -3,17 +3,24 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import convert_jobs
 import local_fs
+import yt_jobs
 
 
 class TestLocalFs(unittest.TestCase):
-    def test_default_output_dir(self):
-        expected = Path.home() / "Downloads" / "FileTools_Output"
-        self.assertEqual(local_fs.default_output_dir(), expected)
+    def test_feature_defaults_moved_out_of_local_fs(self):
+        self.assertFalse(hasattr(local_fs, "default_output_dir"))
+        self.assertFalse(hasattr(local_fs, "default_yt_download_dir"))
+        self.assertEqual(convert_jobs.default_convert_output_dir(), Path.home() / "Downloads" / "FileTools_Output")
+        self.assertEqual(yt_jobs.default_yt_download_dir(), Path.home() / "Downloads")
 
-    def test_default_yt_download_dir(self):
-        expected = Path.home() / "Downloads"
-        self.assertEqual(local_fs.default_yt_download_dir(), expected)
+    def test_pick_folder_script_uses_custom_title_and_escapes_quotes(self):
+        default_script = local_fs.build_pick_folder_ps_script()
+        self.assertIn("選擇輸出資料夾", default_script)
+
+        custom = local_fs.build_pick_folder_ps_script(title="選擇 YouTube '下載' 資料夾")
+        self.assertIn("選擇 YouTube ''下載'' 資料夾", custom)
 
     def test_resolve_unique_path_disambiguates_collisions(self):
         with tempfile.TemporaryDirectory() as td:

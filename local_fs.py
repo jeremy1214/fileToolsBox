@@ -6,16 +6,6 @@ from pathlib import Path
 from typing import Optional
 
 
-def default_output_dir() -> Path:
-    """Return the default Windows local output directory for converted files."""
-    return Path.home() / "Downloads" / "FileTools_Output"
-
-
-def default_yt_download_dir() -> Path:
-    """Return the default Windows local output directory for YouTube downloads."""
-    return Path.home() / "Downloads"
-
-
 def validate_output_dir(path_str: str, create: bool = True) -> Path:
     """Validate that path_str is a writable directory (creating it if allowed)."""
     if not path_str or not path_str.strip():
@@ -40,7 +30,6 @@ def validate_output_dir(path_str: str, create: bool = True) -> Path:
     except (OSError, RuntimeError) as exc:
         raise ValueError(f"無效的資料夾路徑「{target}」：{exc}") from exc
 
-    # Probe write permission safely
     probe = resolved / f".filetools_write_probe_{uuid.uuid4().hex}.tmp"
     try:
         probe.write_bytes(b"")
@@ -91,8 +80,10 @@ def open_folder_in_explorer(path_str: str) -> Path:
     return resolved
 
 
-def pick_folder_dialog(initial_dir: Optional[str] = None) -> Optional[str]:
-    """Open a native Windows FolderBrowserDialog via PowerShell STA subprocess."""
+def build_pick_folder_ps_script(
+    initial_dir: Optional[str] = None,
+    title: str = "選擇輸出資料夾",
+) -> str:
     init_path = ""
     if initial_dir and initial_dir.strip():
         p = Path(os.path.expandvars(initial_dir.strip())).expanduser()
@@ -100,7 +91,8 @@ def pick_folder_dialog(initial_dir: Optional[str] = None) -> Optional[str]:
             init_path = str(p.resolve())
 
     escaped_init = init_path.replace("'", "''")
-    ps_script = f"""
+    escaped_title = ((title or "").strip() or "選擇輸出資料夾").replace("'", "''")
+    return f"""
 Add-Type -AssemblyName System.Windows.Forms
 $owner = New-Object System.Windows.Forms.Form
 $owner.TopMost = $true
@@ -108,7 +100,7 @@ $owner.StartPosition = 'CenterScreen'
 $owner.Opacity = 0
 $owner.ShowInTaskbar = $false
 $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
-$dlg.Description = '選擇轉檔輸出資料夾'
+$dlg.Description = '{escaped_title}'
 $dlg.ShowNewFolderButton = $true
 if ('{escaped_init}' -ne '') {{ $dlg.SelectedPath = '{escaped_init}' }}
 $result = $dlg.ShowDialog($owner)
@@ -118,6 +110,14 @@ if ($result -eq [System.Windows.Forms.DialogResult]::OK) {{
     Write-Output $dlg.SelectedPath
 }}
 """
+
+
+def pick_folder_dialog(
+    initial_dir: Optional[str] = None,
+    title: str = "選擇輸出資料夾",
+) -> Optional[str]:
+    """Open a native Windows FolderBrowserDialog via PowerShell STA subprocess."""
+    ps_script = build_pick_folder_ps_script(initial_dir=initial_dir, title=title)
     encoded = base64.b64encode(ps_script.encode("utf-16-le")).decode("ascii")
     creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     res = subprocess.run(

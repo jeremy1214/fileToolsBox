@@ -12,17 +12,12 @@ from fastapi import Body, FastAPI, File, Form, HTTPException, Query, Request, Up
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from convert_jobs import ConvertJobManager
+from convert_jobs import ConvertJobManager, default_convert_output_dir
 from filee_service import FileeService
-from local_fs import (
-    default_output_dir,
-    default_yt_download_dir,
-    open_folder_in_explorer,
-    pick_folder_dialog,
-)
+from local_fs import open_folder_in_explorer, pick_folder_dialog
 import pdf_toolkit
 from pdf_toolkit import PdfInputError, PdfProcessingError
-from yt_jobs import YtJobManager
+from yt_jobs import YtJobManager, default_yt_download_dir
 from yt_service import YtService
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -108,18 +103,30 @@ def create_app(
     application.state.yt_service = yt_svc
     application.state.yt_manager = yt_mgr
 
+    async def _drain_small_body(request: Request, limit: int = 65536) -> None:
+        # Drain small unread POST bodies before returning 403 so Windows TCP sends FIN instead of RST.
+        try:
+            cl = int(request.headers.get("content-length") or "0")
+        except ValueError:
+            return
+        if 0 < cl <= limit:
+            await request.body()
+
     @application.middleware("http")
     async def enforce_local_only(request: Request, call_next):
         host = request.headers.get("host")
         if host and not is_allowed_local_host(host):
+            await _drain_small_body(request)
             return JSONResponse({"detail": "禁止非本機存取"}, status_code=403)
 
         if request.method.upper() not in ("GET", "HEAD", "OPTIONS"):
             origin = request.headers.get("origin") or request.headers.get("referer")
             if origin and not is_allowed_local_origin(origin):
+                await _drain_small_body(request)
                 return JSONResponse({"detail": "禁止跨站請求"}, status_code=403)
             sec_fetch_site = (request.headers.get("sec-fetch-site") or "").strip().lower()
             if sec_fetch_site == "cross-site":
+                await _drain_small_body(request)
                 return JSONResponse({"detail": "禁止跨站請求"}, status_code=403)
 
         return await call_next(request)
@@ -272,7 +279,7 @@ def create_app(
     async def filee_status():
         status = await asyncio.to_thread(filee_svc.get_status)
         payload = status.to_dict()
-        payload["default_output_dir"] = str(default_output_dir())
+        payload["default_output_dir"] = str(default_convert_output_dir())
         return JSONResponse(payload)
 
     @application.post("/api/filee/install")
@@ -282,7 +289,7 @@ def create_app(
         except Exception as exc:
             raise HTTPException(status_code=500, detail=str(exc))
         payload = status.to_dict()
-        payload["default_output_dir"] = str(default_output_dir())
+        payload["default_output_dir"] = str(default_convert_output_dir())
         return JSONResponse(payload)
 
     @application.get("/api/convert/formats")
@@ -458,8 +465,11 @@ def create_app(
     @application.post("/api/pick-folder")
     async def api_pick_folder(payload: dict = Body(default_factory=dict)):
         initial_dir = payload.get("initial_dir") if isinstance(payload, dict) else None
+        title = payload.get("title") if isinstance(payload, dict) else None
         try:
-            selected = await asyncio.to_thread(pick_folder_dialog, initial_dir)
+            selected = await asyncio.to_thread(
+                pick_folder_dialog, initial_dir, str(title) if title else "選擇輸出資料夾"
+            )
         except Exception as exc:
             raise HTTPException(status_code=500, detail=f"開啟資料夾選擇視窗失敗：{exc}")
         return JSONResponse({"path": selected})

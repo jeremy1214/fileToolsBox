@@ -7,10 +7,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, AsyncIterator, Dict, List, Optional
 
-from local_fs import default_yt_download_dir, validate_output_dir
+from local_fs import validate_output_dir
 from yt_service import VALID_MODES, YtDownloadCancelled
 
 TERMINAL_STATUSES = ("done", "failed", "cancelled")
+
+
+def default_yt_download_dir() -> Path:
+    """Return the default Windows local output directory for YouTube downloads."""
+    return Path.home() / "Downloads"
 
 
 def validate_youtube_url(url: str) -> str:
