@@ -3,7 +3,6 @@ import json
 import os
 import platform
 import shutil
-import subprocess
 import tempfile
 import threading
 import urllib.request
@@ -12,6 +11,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
+from proc_utils import run_sync_command, stream_process_lines
 
 GITHUB_LATEST_RELEASE_API = "https://api.github.com/repos/KnifeLemon/Filee/releases/latest"
 USER_AGENT = "FileTools-Local-Toolkit/2.0"
@@ -28,27 +28,32 @@ class FileeStatus:
         return asdict(self)
 
 
-@dataclass
-class FormatInfo:
-    ext: str
-    needs_engines: List[str]
-
-
 class FileeService:
-    def __init__(self, base_dir: Path):
+    def __init__(
+        self,
+        base_dir: Path,
+        *,
+        sync_runner: Optional[Callable[..., Any]] = None,
+        async_process_factory: Optional[Any] = None,
+        http_opener: Optional[Callable[..., Any]] = None,
+    ):
         self.base_dir = Path(base_dir).resolve()
         self.bin_dir = self.base_dir / "bin" / "filee"
+        self._sync_runner = sync_runner or run_sync_command
+        self._async_process_factory = async_process_factory
+        self._http_opener = http_opener or urllib.request.urlopen
         self._format_cache: Dict[str, Dict[str, Any]] = {}
+        self._cache_lock = threading.Lock()
         self._install_lock = threading.Lock()
 
     def clear_cache(self) -> None:
-        self._format_cache.clear()
+        with self._cache_lock:
+            self._format_cache.clear()
 
     def _find_exe_in_dir(self, directory: Path) -> Optional[Path]:
         if not directory.is_dir():
             return None
-        # Official Windows Filee ships BOTH Filee.exe (GUI) and filee-cli.exe (CLI).
-        # Because NTFS is case-insensitive, never match GUI "Filee.exe" via "filee.exe".
+        # NTFS is case-insensitive; never match GUI "Filee.exe" via lowercase comparison.
         cli_direct = directory / "filee-cli.exe"
         if cli_direct.is_file():
             return cli_direct
@@ -59,7 +64,6 @@ class FileeService:
             if p.name.lower() == "filee-cli.exe":
                 cli_candidates.append(p)
             elif p.name == "filee.exe":
-                # Exact lowercase only; skips GUI "Filee.exe"
                 exact_lowercase_candidates.append(p)
 
         if cli_candidates:
@@ -71,23 +75,19 @@ class FileeService:
         return None
 
     def _discover_executable(self) -> tuple[Optional[Path], Optional[str]]:
-        # 1. Project Portable directory
         portable = self._find_exe_in_dir(self.bin_dir)
         if portable:
             return portable, "portable"
 
-        # 2. System PATH (prefer filee-cli over filee wrapper)
         for cmd_name in ("filee-cli", "filee"):
             which = shutil.which(cmd_name)
             if which:
                 p = Path(which)
-                # If PATH points to a wrapper or Filee.exe, prefer sibling filee-cli.exe if present
                 sibling_cli = p.parent / "filee-cli.exe"
                 if sibling_cli.is_file():
                     return sibling_cli, "path"
                 return p, "path"
 
-        # 3. Standard Windows per-user install locations
         local_app = os.environ.get("LOCALAPPDATA")
         if local_app:
             for sub in ("Programs\\Filee", "Filee"):
@@ -98,18 +98,9 @@ class FileeService:
         return None, None
 
     def _query_version(self, exe: Path) -> Optional[str]:
-        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         for args in ([str(exe), "--version"], [str(exe), "version"]):
             try:
-                res = subprocess.run(
-                    args,
-                    capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    creationflags=creationflags,
-                    timeout=8,
-                )
+                res = self._sync_runner(args, timeout=8)
                 out = (res.stdout or res.stderr or "").strip()
                 if res.returncode == 0 and out:
                     return out.splitlines()[0].strip()[:64]
@@ -121,12 +112,11 @@ class FileeService:
         exe, source = self._discover_executable()
         if not exe:
             return FileeStatus(installed=False)
-        version = self._query_version(exe)
         return FileeStatus(
             installed=True,
             executable=str(exe),
             source=source,
-            version=version,
+            version=self._query_version(exe),
         )
 
     def _require_executable(self) -> Path:
@@ -146,7 +136,6 @@ class FileeService:
                 if name.endswith(".zip") and kw in name:
                     return asset
 
-        # Fallback: any Windows portable zip (avoiding arm64 on x64)
         for asset in assets:
             name = str(asset.get("name", "")).lower()
             if name.endswith(".zip") and "win" in name and "portable" in name:
@@ -168,7 +157,7 @@ class FileeService:
                 headers={"User-Agent": USER_AGENT, "Accept": "application/vnd.github+json"},
             )
             try:
-                with urllib.request.urlopen(req, timeout=30) as resp:
+                with self._http_opener(req, timeout=30) as resp:
                     release = json.loads(resp.read().decode("utf-8"))
             except Exception as exc:
                 raise RuntimeError(f"無法連線至 GitHub 查詢 Filee 版本：{exc}") from exc
@@ -187,7 +176,7 @@ class FileeService:
                 zip_path = Path(td) / asset_name
                 dl_req = urllib.request.Request(download_url, headers={"User-Agent": USER_AGENT})
                 try:
-                    with urllib.request.urlopen(dl_req, timeout=300) as resp, open(zip_path, "wb") as out_f:
+                    with self._http_opener(dl_req, timeout=300) as resp, open(zip_path, "wb") as out_f:
                         total = int(resp.headers.get("Content-Length") or 0)
                         downloaded = 0
                         while True:
@@ -222,8 +211,7 @@ class FileeService:
                     shutil.rmtree(staging_dir, ignore_errors=True)
                     raise RuntimeError(f"解壓縮 Filee 失敗：{exc}") from exc
 
-                # Preserve existing portable downloaded engines in bin/filee/data if upgrading
-                preserved_data = None
+                preserved_data: Optional[Path] = None
                 existing_data = self.bin_dir / "data"
                 if existing_data.is_dir():
                     preserved_data = self.base_dir / "bin" / "filee_data_backup"
@@ -242,6 +230,14 @@ class FileeService:
                             shutil.move(str(preserved_data), str(target_data))
                 except OSError as exc:
                     shutil.rmtree(staging_dir, ignore_errors=True)
+                    # Roll back preserved engines if replacing bin/filee failed (e.g. locked .exe).
+                    if preserved_data and preserved_data.is_dir() and self.bin_dir.is_dir():
+                        target_data = self.bin_dir / "data"
+                        if not target_data.exists():
+                            try:
+                                shutil.move(str(preserved_data), str(target_data))
+                            except OSError:
+                                pass
                     raise RuntimeError(f"無法更新 Filee 目錄（可能有轉檔正在執行中）：{exc}") from exc
 
             self.clear_cache()
@@ -254,9 +250,22 @@ class FileeService:
             return status
 
     def _normalize_format_payload(self, payload: Any) -> Dict[str, Any]:
-        """Normalize various JSON shapes from `filee formats <ext> --json`."""
         targets: List[str] = []
         needs_engines: Dict[str, List[str]] = {}
+
+        def _consume_list(items: List[Any]) -> None:
+            for item in items:
+                if isinstance(item, str):
+                    ext = item.lower().lstrip(".")
+                    if ext and ext not in targets:
+                        targets.append(ext)
+                elif isinstance(item, dict):
+                    ext = str(item.get("ext") or item.get("format") or item.get("name") or "").lower().lstrip(".")
+                    if ext and ext not in targets:
+                        targets.append(ext)
+                    eng = item.get("needsEngines") or item.get("needs_engines") or item.get("engines")
+                    if ext and isinstance(eng, list):
+                        needs_engines[ext] = [str(e) for e in eng]
 
         if isinstance(payload, dict):
             raw_needs = payload.get("needsEngines") or payload.get("needs_engines") or {}
@@ -276,50 +285,21 @@ class FileeService:
                 or []
             )
             if isinstance(raw_targets, list):
-                for item in raw_targets:
-                    if isinstance(item, str):
-                        ext = item.lower().lstrip(".")
-                        if ext and ext not in targets:
-                            targets.append(ext)
-                    elif isinstance(item, dict):
-                        ext = str(item.get("ext") or item.get("format") or item.get("name") or "").lower().lstrip(".")
-                        if ext and ext not in targets:
-                            targets.append(ext)
-                        eng = item.get("needsEngines") or item.get("needs_engines") or item.get("engines")
-                        if ext and isinstance(eng, list):
-                            needs_engines[ext] = [str(e) for e in eng]
+                _consume_list(raw_targets)
         elif isinstance(payload, list):
-            for item in payload:
-                if isinstance(item, str):
-                    ext = item.lower().lstrip(".")
-                    if ext and ext not in targets:
-                        targets.append(ext)
-                elif isinstance(item, dict):
-                    ext = str(item.get("ext") or item.get("format") or item.get("name") or "").lower().lstrip(".")
-                    if ext and ext not in targets:
-                        targets.append(ext)
-                    eng = item.get("needsEngines") or item.get("needs_engines") or item.get("engines")
-                    if ext and isinstance(eng, list):
-                        needs_engines[ext] = [str(e) for e in eng]
+            _consume_list(payload)
 
         return {"targets": targets, "needsEngines": needs_engines}
 
     def _query_single_format(self, ext: str) -> Dict[str, Any]:
         clean = ext.lower().lstrip(".")
-        if clean in self._format_cache:
-            return self._format_cache[clean]
+        with self._cache_lock:
+            cached = self._format_cache.get(clean)
+            if cached is not None:
+                return cached
 
         exe = self._require_executable()
-        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        res = subprocess.run(
-            [str(exe), "formats", clean, "--json"],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            creationflags=creationflags,
-            timeout=20,
-        )
+        res = self._sync_runner([str(exe), "formats", clean, "--json"], timeout=20)
         raw = (res.stdout or "").strip()
         if res.returncode != 0 and not raw:
             err_msg = (res.stderr or "").strip() or f"查詢格式 .{clean} 失敗（exit {res.returncode}）"
@@ -328,7 +308,6 @@ class FileeService:
         try:
             payload = json.loads(raw) if raw else {}
         except json.JSONDecodeError:
-            # Fallback: try finding JSON object/array in output
             payload = {}
             for line in raw.splitlines():
                 parsed = self.parse_progress_line(line)
@@ -337,7 +316,8 @@ class FileeService:
                     break
 
         normalized = self._normalize_format_payload(payload)
-        self._format_cache[clean] = normalized
+        with self._cache_lock:
+            self._format_cache[clean] = normalized
         return normalized
 
     def get_formats_for_extensions(self, exts: List[str]) -> Dict[str, Any]:
@@ -358,7 +338,6 @@ class FileeService:
             per_extension[ext] = list(data.get("targets", []))
             needs_per_ext[ext] = dict(data.get("needsEngines", {}))
 
-        # Preserve order from first extension while intersecting across all extensions
         first_targets = per_extension[cleaned[0]]
         common_set = set(first_targets)
         for ext in cleaned[1:]:
@@ -411,11 +390,7 @@ class FileeService:
         output_dir: Path,
         quality: Optional[int] = None,
     ) -> List[str]:
-        base_cmd: List[str]
-        if exe.suffix.lower() in (".cmd", ".bat"):
-            base_cmd = ["cmd.exe", "/c", str(exe)]
-        else:
-            base_cmd = [str(exe)]
+        base_cmd = ["cmd.exe", "/c", str(exe)] if exe.suffix.lower() in (".cmd", ".bat") else [str(exe)]
         cmd = base_cmd + [
             "convert",
             str(input_path),
@@ -428,19 +403,6 @@ class FileeService:
         if quality is not None:
             cmd.extend(["--quality", str(int(quality))])
         return cmd
-
-    def _kill_process_tree(self, pid: int) -> None:
-        if os.name == "nt":
-            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-            try:
-                subprocess.run(
-                    ["taskkill", "/F", "/T", "/PID", str(pid)],
-                    capture_output=True,
-                    creationflags=creationflags,
-                    timeout=5,
-                )
-            except Exception:
-                pass
 
     async def run_convert(
         self,
@@ -456,79 +418,28 @@ class FileeService:
         before_files = {p.resolve() for p in output_dir.iterdir() if p.is_file()}
 
         cmd = self._build_convert_cmd(exe, input_path, target_ext, output_dir, quality)
-        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        proc = await asyncio.create_subprocess_exec(
-            *cmd,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            limit=4 * 1024 * 1024,
-            creationflags=creationflags,
-        )
-
         last_error: Optional[str] = None
         stderr_lines: List[str] = []
 
-        async def _read_stream(stream: Optional[asyncio.StreamReader], is_stderr: bool) -> None:
+        def _on_line(text: str, is_stderr: bool) -> None:
             nonlocal last_error
-            if stream is None:
-                return
-            while True:
-                try:
-                    raw = await stream.readline()
-                except ValueError:
-                    # Handle overlong line (> limit) without crashing conversion
-                    continue
-                if not raw:
-                    break
-                text = raw.decode("utf-8", errors="replace").strip()
-                if not text:
-                    continue
-                if is_stderr:
-                    stderr_lines.append(text)
-                    if len(stderr_lines) > 30:
-                        stderr_lines.pop(0)
-                parsed = self.parse_progress_line(text)
-                if parsed:
-                    if parsed.get("error"):
-                        last_error = str(parsed["error"])
-                    if on_progress:
-                        on_progress(parsed)
+            if is_stderr:
+                stderr_lines.append(text)
+                if len(stderr_lines) > 30:
+                    stderr_lines.pop(0)
+            parsed = self.parse_progress_line(text)
+            if parsed:
+                if parsed.get("error"):
+                    last_error = str(parsed["error"])
+                if on_progress:
+                    on_progress(parsed)
 
-        reader_tasks = [
-            asyncio.create_task(_read_stream(proc.stdout, False)),
-            asyncio.create_task(_read_stream(proc.stderr, True)),
-        ]
-
-        async def _watch_cancel() -> None:
-            if cancel_event is None:
-                return
-            await cancel_event.wait()
-            if proc.returncode is None:
-                # Kill entire process tree on Windows so child encoders (ffmpeg/soffice) release locks
-                await asyncio.to_thread(self._kill_process_tree, proc.pid)
-                try:
-                    proc.kill()
-                except ProcessLookupError:
-                    pass
-            for rt in reader_tasks:
-                if not rt.done():
-                    rt.cancel()
-
-        watcher = asyncio.create_task(_watch_cancel()) if cancel_event else None
-
-        try:
-            await asyncio.gather(*reader_tasks, return_exceptions=True)
-            returncode = await proc.wait()
-        finally:
-            if watcher and not watcher.done():
-                watcher.cancel()
-                try:
-                    await watcher
-                except asyncio.CancelledError:
-                    pass
-
-        if cancel_event and cancel_event.is_set():
-            raise asyncio.CancelledError("轉檔已取消")
+        returncode = await stream_process_lines(
+            cmd,
+            on_line=_on_line,
+            cancel_event=cancel_event,
+            process_factory=self._async_process_factory,
+        )
 
         if returncode != 0:
             stderr_tail = " | ".join(stderr_lines[-3:]) if stderr_lines else ""
