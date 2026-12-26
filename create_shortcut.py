@@ -46,7 +46,7 @@ $lnk = $ws.CreateShortcut($lnkPath)
 $lnk.TargetPath = '{esc_target}'
 $lnk.WorkingDirectory = '{esc_base}'
 $lnk.IconLocation = '{esc_ico}'
-$lnk.Description = '檔案職人工具箱（PDF 編輯 + Filee 萬用轉檔）'
+$lnk.Description = '檔案職人工具箱（PDF 編輯 + Filee 萬用轉檔 + YouTube 下載）'
 $lnk.Save()
 Write-Output $lnkPath
 """

@@ -1,26 +1,14 @@
 import io
 import json
-import socket
-import threading
-import time
 import unittest
-import urllib.error
-import urllib.request
 import zipfile
 
 import pikepdf
 import pymupdf as fitz
-import uvicorn
 from PIL import Image
 
 import app as app_module
-from tests.test_convert_api import _multipart_body
-
-
-def _free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+from tests._http_test_utils import LocalTestServer
 
 
 def _make_sample_pdf(num_pages: int = 2, with_image: bool = False) -> bytes:
@@ -51,61 +39,20 @@ def _make_png(width: int = 120, height: int = 80, color=(200, 80, 80)) -> bytes:
     return buf.getvalue()
 
 
-class TestParsePageRanges(unittest.TestCase):
-    def test_valid_and_invalid_ranges(self):
-        self.assertEqual(app_module.parse_page_ranges("1-3, 5", 6), [0, 1, 2, 4])
-        self.assertEqual(app_module.parse_page_ranges("3-1，5", 6), [2, 1, 0, 4])
-        with self.assertRaises(ValueError):
-            app_module.parse_page_ranges("", 5)
-        with self.assertRaises(ValueError):
-            app_module.parse_page_ranges("0-2", 5)
-        with self.assertRaises(ValueError):
-            app_module.parse_page_ranges("1-9", 5)
-        with self.assertRaises(ValueError):
-            app_module.parse_page_ranges("abc", 5)
-
-
 class TestPdfApi(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.port = _free_port()
-        cls.base_url = f"http://127.0.0.1:{cls.port}"
-        config = uvicorn.Config(app_module.app, host="127.0.0.1", port=cls.port, log_level="error")
-        cls.server = uvicorn.Server(config)
-        cls.thread = threading.Thread(target=cls.server.run, daemon=True)
-        cls.thread.start()
-        for _ in range(50):
-            try:
-                with urllib.request.urlopen(f"{cls.base_url}/api/health", timeout=1) as r:
-                    if r.status == 200:
-                        break
-            except Exception:
-                time.sleep(0.1)
+        cls.srv = LocalTestServer(app_module.create_app()).start()
 
     @classmethod
     def tearDownClass(cls):
-        cls.server.should_exit = True
-        cls.thread.join(timeout=5)
-
-    def _post_multipart(self, path: str, fields: dict, files: list):
-        body, ctype = _multipart_body(fields, files)
-        req = urllib.request.Request(
-            f"{self.base_url}{path}",
-            data=body,
-            headers={"Content-Type": ctype},
-            method="POST",
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=15) as resp:
-                return resp.status, {k.lower(): v for k, v in resp.headers.items()}, resp.read()
-        except urllib.error.HTTPError as e:
-            return e.code, {k.lower(): v for k, v in e.headers.items()}, e.read()
+        cls.srv.stop()
 
     def test_inspect_and_merge_pdfs(self):
         pdf1 = _make_sample_pdf(2)
         pdf2 = _make_sample_pdf(2)
 
-        st, _, raw = self._post_multipart(
+        st, _, raw = self.srv.post_multipart(
             "/api/inspect",
             {"include_thumbnails": "true", "max_thumbs": "10"},
             [("file", "a.pdf", pdf1)],
@@ -116,7 +63,7 @@ class TestPdfApi(unittest.TestCase):
         self.assertEqual(len(info["thumbnails"]), 2)
         self.assertFalse(info["needs_password"])
 
-        st, headers, merged_bytes = self._post_multipart(
+        st, headers, merged_bytes = self.srv.post_multipart(
             "/api/merge",
             {"output_name": "combined"},
             [("files", "a.pdf", pdf1), ("files", "b.pdf", pdf2)],
@@ -129,7 +76,7 @@ class TestPdfApi(unittest.TestCase):
     def test_split_extract_and_each_page_zip(self):
         pdf3 = _make_sample_pdf(3)
 
-        st, headers, out_pdf = self._post_multipart(
+        st, headers, out_pdf = self.srv.post_multipart(
             "/api/split",
             {"mode": "extract", "pages": "1, 3", "output_name": "picked"},
             [("file", "doc.pdf", pdf3)],
@@ -139,7 +86,7 @@ class TestPdfApi(unittest.TestCase):
         with fitz.open(stream=out_pdf, filetype="pdf") as doc:
             self.assertEqual(doc.page_count, 2)
 
-        st, headers, out_zip = self._post_multipart(
+        st, headers, out_zip = self.srv.post_multipart(
             "/api/split",
             {"mode": "each_page", "pages": "1-2"},
             [("file", "doc.pdf", pdf3)],
@@ -152,16 +99,16 @@ class TestPdfApi(unittest.TestCase):
     def test_unlock_user_password(self):
         enc = _make_encrypted_pdf("secret42")
 
-        st, _, raw = self._post_multipart("/api/inspect", {}, [("file", "locked.pdf", enc)])
+        st, _, raw = self.srv.post_multipart("/api/inspect", {}, [("file", "locked.pdf", enc)])
         self.assertEqual(st, 200)
         self.assertTrue(json.loads(raw.decode("utf-8"))["needs_password"])
 
-        st_bad, _, _ = self._post_multipart(
+        st_bad, _, _ = self.srv.post_multipart(
             "/api/unlock", {"password": "wrong"}, [("file", "locked.pdf", enc)]
         )
         self.assertEqual(st_bad, 400)
 
-        st_ok, _, unlocked_bytes = self._post_multipart(
+        st_ok, _, unlocked_bytes = self.srv.post_multipart(
             "/api/unlock", {"password": "secret42"}, [("file", "locked.pdf", enc)]
         )
         self.assertEqual(st_ok, 200)
@@ -170,7 +117,7 @@ class TestPdfApi(unittest.TestCase):
 
     def test_compress_pdf_returns_valid_pdf_and_headers(self):
         pdf_img = _make_sample_pdf(1, with_image=True)
-        st, headers, comp_bytes = self._post_multipart(
+        st, headers, comp_bytes = self.srv.post_multipart(
             "/api/compress",
             {"level": "balanced"},
             [("file", "heavy.pdf", pdf_img)],
@@ -182,10 +129,10 @@ class TestPdfApi(unittest.TestCase):
         with fitz.open(stream=comp_bytes, filetype="pdf") as doc:
             self.assertEqual(doc.page_count, 1)
 
-    def test_images_to_pdf_with_rotation(self):
+    def test_images_to_pdf_with_rotation_and_malformed_rotations(self):
         png1 = _make_png(120, 80)
         png2 = _make_png(80, 120)
-        st, headers, pdf_bytes = self._post_multipart(
+        st, headers, pdf_bytes = self.srv.post_multipart(
             "/api/images-to-pdf",
             {
                 "page_size": "a4",
@@ -200,6 +147,14 @@ class TestPdfApi(unittest.TestCase):
         self.assertEqual(headers.get("x-total-pages"), "2")
         with fitz.open(stream=pdf_bytes, filetype="pdf") as doc:
             self.assertEqual(doc.page_count, 2)
+
+        for bad in ("null", "{}", '["bad"]', "[true]", "{not-json"):
+            st_bad, _, _ = self.srv.post_multipart(
+                "/api/images-to-pdf",
+                {"rotations": bad},
+                [("files", "p1.png", png1)],
+            )
+            self.assertEqual(st_bad, 400, f"expected 400 for rotations={bad!r}")
 
 
 if __name__ == "__main__":

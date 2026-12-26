@@ -1,24 +1,12 @@
 import json
-import socket
 import tempfile
-import threading
-import time
 import unittest
-import urllib.error
 import urllib.request
 from pathlib import Path
 
-import uvicorn
-
 import app as app_module
-from yt_jobs import YtJobManager
+from tests._http_test_utils import LocalTestServer
 from yt_service import YtStatus
-
-
-def _free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
 
 
 class _MockYtService:
@@ -44,56 +32,18 @@ class _MockYtService:
 class TestYtApi(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.port = _free_port()
-        cls.base_url = f"http://127.0.0.1:{cls.port}"
-        config = uvicorn.Config(app_module.app, host="127.0.0.1", port=cls.port, log_level="error")
-        cls.server = uvicorn.Server(config)
-        cls.thread = threading.Thread(target=cls.server.run, daemon=True)
-        cls.thread.start()
-        for _ in range(50):
-            try:
-                with urllib.request.urlopen(f"{cls.base_url}/api/health", timeout=1) as r:
-                    if r.status == 200:
-                        break
-            except Exception:
-                time.sleep(0.1)
+        cls.mock_svc = _MockYtService()
+        cls.srv = LocalTestServer(app_module.create_app(yt_service=cls.mock_svc)).start()
 
     @classmethod
     def tearDownClass(cls):
-        cls.server.should_exit = True
-        cls.thread.join(timeout=5)
+        cls.srv.stop()
 
     def setUp(self):
-        self._orig_svc = app_module.yt_service
-        self._orig_mgr = app_module.yt_manager
-        self.mock_svc = _MockYtService()
-        app_module.yt_service = self.mock_svc
-        app_module.yt_manager = YtJobManager(self.mock_svc)
-
-    def tearDown(self):
-        app_module.yt_service = self._orig_svc
-        app_module.yt_manager = self._orig_mgr
-
-    def _request_json(self, method: str, path: str, payload=None):
-        if payload is not None:
-            body = json.dumps(payload).encode("utf-8")
-            headers = {"Content-Type": "application/json"}
-        else:
-            body = b"" if method == "POST" else None
-            headers = {}
-        req = urllib.request.Request(f"{self.base_url}{path}", data=body, headers=headers, method=method)
-        try:
-            with urllib.request.urlopen(req, timeout=10) as resp:
-                return resp.status, json.loads(resp.read().decode("utf-8"))
-        except urllib.error.HTTPError as e:
-            raw = e.read().decode("utf-8", errors="replace")
-            try:
-                return e.code, json.loads(raw)
-            except Exception:
-                return e.code, {"raw": raw}
+        self.mock_svc.update_behavior = None
 
     def test_yt_status_endpoint(self):
-        status, data = self._request_json("GET", "/api/yt/status")
+        status, data = self.srv.request_json("GET", "/api/yt/status")
         self.assertEqual(status, 200)
         self.assertTrue(data["available"])
         self.assertEqual(data["default_output_dir"], str(Path.home() / "Downloads"))
@@ -105,15 +55,15 @@ class TestYtApi(unittest.TestCase):
             {"url": "javascript:alert(1)"},
             {"url": "https://youtu.be/dQw4w9WgXcQ", "mode": "bad_mode"},
         ):
-            status, _ = self._request_json("POST", "/api/yt/jobs", payload)
+            status, _ = self.srv.request_json("POST", "/api/yt/jobs", payload=payload)
             self.assertEqual(status, 400, f"expected 400 for {payload}")
 
     def test_yt_job_lifecycle_and_sse(self):
         with tempfile.TemporaryDirectory() as td:
-            status, created = self._request_json(
+            status, created = self.srv.request_json(
                 "POST",
                 "/api/yt/jobs",
-                {
+                payload={
                     "url": "https://youtu.be/dQw4w9WgXcQ",
                     "mode": "best_mp4",
                     "is_playlist": False,
@@ -124,7 +74,7 @@ class TestYtApi(unittest.TestCase):
             job_id = created["job_id"]
 
             events = []
-            with urllib.request.urlopen(f"{self.base_url}/api/yt/jobs/{job_id}/events", timeout=10) as resp:
+            with urllib.request.urlopen(f"{self.srv.base_url}/api/yt/jobs/{job_id}/events", timeout=10) as resp:
                 for raw_line in resp:
                     line = raw_line.decode("utf-8").strip()
                     if line.startswith("data: "):
@@ -133,21 +83,21 @@ class TestYtApi(unittest.TestCase):
             self.assertEqual(events[-1]["status"], "done")
             self.assertEqual(events[-1]["output_names"], ["demo.mp4"])
 
-            status, snap = self._request_json("GET", f"/api/yt/jobs/{job_id}")
+            status, snap = self.srv.request_json("GET", f"/api/yt/jobs/{job_id}")
             self.assertEqual(status, 200)
             self.assertEqual(snap["status"], "done")
 
     def test_yt_cancel_unknown_job_returns_404(self):
-        status, _ = self._request_json("POST", "/api/yt/jobs/does-not-exist/cancel")
+        status, _ = self.srv.request_json("POST", "/api/yt/jobs/does-not-exist/cancel")
         self.assertEqual(status, 404)
 
     def test_yt_update_endpoint_and_conflict(self):
-        status, data = self._request_json("POST", "/api/yt/update")
+        status, data = self.srv.request_json("POST", "/api/yt/update")
         self.assertEqual(status, 200)
         self.assertTrue(data["ok"])
 
         self.mock_svc.update_behavior = lambda: (_ for _ in ()).throw(RuntimeError("yt-dlp 正在更新中，請稍候"))
-        status, _ = self._request_json("POST", "/api/yt/update")
+        status, _ = self.srv.request_json("POST", "/api/yt/update")
         self.assertEqual(status, 409)
 
 
