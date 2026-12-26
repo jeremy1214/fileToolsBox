@@ -39,19 +39,22 @@ async def stream_process_lines(
     cancel_event: Optional[asyncio.Event] = None,
     process_factory: Optional[Any] = None,
     line_limit: int = 4 * 1024 * 1024,
+    env: Optional[dict[str, str]] = None,
 ) -> int:
     """Spawn a subprocess, stream stdout/stderr UTF-8 lines, and kill its process tree on cancel."""
     if cancel_event is not None and cancel_event.is_set():
         raise asyncio.CancelledError("程序已取消")
 
     factory = process_factory or asyncio.create_subprocess_exec
-    proc = await factory(
-        *cmd,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-        limit=line_limit,
-        creationflags=WIN_NO_WINDOW,
-    )
+    kwargs: dict[str, Any] = {
+        "stdout": asyncio.subprocess.PIPE,
+        "stderr": asyncio.subprocess.PIPE,
+        "limit": line_limit,
+        "creationflags": WIN_NO_WINDOW,
+    }
+    if env is not None:
+        kwargs["env"] = env
+    proc = await factory(*cmd, **kwargs)
 
     async def _read_stream(stream: Optional[Any], is_stderr: bool) -> None:
         if stream is None:

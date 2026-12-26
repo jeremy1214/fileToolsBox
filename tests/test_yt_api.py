@@ -16,7 +16,7 @@ class _MockYtService:
     def get_status(self):
         return YtStatus(available=True, version="2026.12.12", ffmpeg_available=True, has_cookie=False)
 
-    def download(self, url, mode, output_dir, is_playlist, on_progress=None, cancel_event=None):
+    async def run_download(self, url, mode, output_dir, is_playlist, on_progress=None, cancel_event=None):
         if on_progress:
             on_progress({"status": "downloading", "percent": 50, "speed": "1.2 MB/s", "eta": "00:05", "filename": "demo.mp4"})
         out = Path(output_dir) / "demo.mp4"

@@ -1,5 +1,4 @@
 import asyncio
-import threading
 import urllib.parse
 import uuid
 from dataclasses import dataclass, field
@@ -104,12 +103,11 @@ class YtJobManager:
         )
 
     async def _run_job(self, job: YtDownloadJob, handle: JobHandle) -> None:
-        loop = asyncio.get_running_loop()
         job.status = "running"
         job.message = "正在連線並解析影片..."
         handle.publish(job.to_snapshot())
 
-        def _apply_progress(evt: Dict[str, Any]) -> None:
+        def _on_progress(evt: Dict[str, Any]) -> None:
             if job.status in TERMINAL_STATUSES:
                 return
             st = evt.get("status")
@@ -122,27 +120,14 @@ class YtJobManager:
             job.message = "正在合併／轉檔處理中..." if st == "processing" else f"下載中... {job.percent}%"
             handle.publish(job.to_snapshot())
 
-        def _on_progress(evt: Dict[str, Any]) -> None:
-            loop.call_soon_threadsafe(_apply_progress, evt)
-
-        thread_cancel = threading.Event()
-        if handle.cancel_event.is_set():
-            thread_cancel.set()
-
-        async def _bridge_cancel() -> None:
-            await handle.cancel_event.wait()
-            thread_cancel.set()
-
-        bridge = asyncio.create_task(_bridge_cancel())
         try:
-            produced = await asyncio.to_thread(
-                self.yt_service.download,
+            produced = await self.yt_service.run_download(
                 job.url,
                 job.mode,
                 job.output_dir,
                 job.is_playlist,
                 _on_progress,
-                thread_cancel,
+                handle.cancel_event,
             )
             job.output_files = produced
             job.status = "done"
@@ -162,12 +147,6 @@ class YtJobManager:
             job.error = str(exc)
             job.message = f"下載失敗：{exc}"
         finally:
-            if not bridge.done():
-                bridge.cancel()
-                try:
-                    await bridge
-                except asyncio.CancelledError:
-                    pass
             handle.finish(job.to_snapshot())
 
     def get_job(self, job_id: str) -> Optional[Dict[str, Any]]:
